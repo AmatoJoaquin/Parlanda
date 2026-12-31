@@ -1,0 +1,7 @@
+# libopus se compila con el CMake que trae Visual Studio Build Tools (no está en el PATH).
+[env]
+CMAKE = "C:/Program Files (x86)/Microsoft Visual Studio/2022/BuildTools/Common7/IDE/CommonExtensions/Microsoft/CMake/CMake/bin/cmake.exe"
+
+# El .exe se copia solo a otro PC: lleva dentro el runtime de Visual C++, que ahí puede faltar.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
