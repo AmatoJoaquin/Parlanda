@@ -12,7 +12,9 @@ use anyhow::{Context, Result};
 use windows::{
     Win32::{
         System::{
-            Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, CoTaskMemFree, IPersistFile},
+            Com::{
+                CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree, IPersistFile,
+            },
             Registry::{HKEY_CURRENT_USER, REG_DWORD, REG_SZ, REG_VALUE_TYPE, RegDeleteTreeW, RegSetKeyValueW},
             Threading::CREATE_NO_WINDOW,
         },
@@ -29,12 +31,11 @@ use windows::{
 
 use crate::guard;
 
-// Hasta la 0.9.0 la app se llamaba DSLite. La carpeta, el archivo y el registro siguen igual, para que
-// las copias ya instaladas se actualicen en su lugar.
-const OLD_LINK: &str = "DSLite.lnk";
-const EXE: &str = "DSLite.exe";
-const OLD: &str = "DSLite-vieja-";
-const NEW: &str = "DSLite-nueva-";
+const EXE: &str = "Parlanda.exe";
+const OLD: &str = "Parlanda-vieja-";
+const NEW: &str = "Parlanda-nueva-";
+/// Cómo se llamaba la app hasta la 0.9.0, y sus copias instaladas hasta la 0.10. Está solo para mudarlas.
+const BEFORE: &str = "DSLite";
 pub const UNINSTALL: &str = "--desinstalar";
 
 /// Dónde va cada cosa.
@@ -42,20 +43,31 @@ struct Places {
     folder: PathBuf,
     shortcuts: Vec<PathBuf>,
     registry: String,
+    /// Lo mismo, con el nombre viejo.
+    old_folder: PathBuf,
+    old_registry: String,
 }
 
 impl Places {
     fn usual() -> Result<Self> {
         let link = |folder: &GUID| known_folder(folder).map(|path| path.join("Parlanda.lnk"));
+        let programs = known_folder(&FOLDERID_LocalAppData)?.join("Programs");
+        let registry = |name| format!(r"Software\Microsoft\Windows\CurrentVersion\Uninstall\{name}");
         Ok(Self {
-            folder: known_folder(&FOLDERID_LocalAppData)?.join("Programs").join("DSLite"),
+            folder: programs.join("Parlanda"),
             shortcuts: vec![link(&FOLDERID_Programs)?, link(&FOLDERID_Desktop)?],
-            registry: r"Software\Microsoft\Windows\CurrentVersion\Uninstall\DSLite".into(),
+            registry: registry("Parlanda"),
+            old_folder: programs.join(BEFORE),
+            old_registry: registry(BEFORE),
         })
     }
 
     fn exe(&self) -> PathBuf {
         self.folder.join(EXE)
+    }
+
+    fn old_exe(&self) -> PathBuf {
+        self.old_folder.join(format!("{BEFORE}.exe"))
     }
 }
 
@@ -84,21 +96,38 @@ pub fn offer() -> Option<&'static str> {
 /// Instala esta copia y la abre.
 pub fn install() -> Result<()> {
     let places = Places::usual()?;
-    put(&places)?;
+    put(&places, true)?;
     Command::new(places.exe()).arg(guard::ANOTHER).spawn().context("abrir la copia instalada")?;
     Ok(())
 }
 
-fn put(places: &Places) -> Result<()> {
+/// Copia el programa que está corriendo y lo anota. Los accesos directos, todos o los que ya había.
+fn put(places: &Places, every_link: bool) -> Result<()> {
     let exe = places.exe();
     fs::create_dir_all(&places.folder).context("crear la carpeta")?;
     clean(&places.folder);
     swap(&exe, &fs::read(std::env::current_exe()?).context("leer el programa")?)?;
-    rename_links(places);
     for path in &places.shortcuts {
-        shortcut(&exe, path).with_context(|| format!("crear {}", path.display()))?;
+        let old = path.with_file_name(format!("{BEFORE}.lnk"));
+        if every_link || path.exists() || old.exists() {
+            shortcut(&exe, path).with_context(|| format!("crear {}", path.display()))?;
+        }
     }
-    register(places, &exe)
+    register(places, &exe)?;
+    forget_old(places);
+    Ok(())
+}
+
+/// Quita lo que quedó con el nombre viejo. Lo que esté en uso, la próxima vez. Si alguien guardó algo
+/// más en esa carpeta, queda.
+fn forget_old(places: &Places) {
+    for path in &places.shortcuts {
+        let _ = fs::remove_file(path.with_file_name(format!("{BEFORE}.lnk")));
+    }
+    let _ = unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, &HSTRING::from(&places.old_registry)) };
+    clean(&places.old_folder);
+    let _ = fs::remove_file(places.old_exe());
+    let _ = fs::remove_dir(&places.old_folder);
 }
 
 /// Cambia el programa en uso por la versión nueva. Se ve al volver a abrirlo.
@@ -125,22 +154,26 @@ fn swap(exe: &Path, new: &[u8]) -> Result<()> {
     })
 }
 
-/// Al abrir: borra lo que dejó la actualización anterior y corrige la versión que muestra Windows.
-pub fn settle(exe: &Path, updated: bool) {
+/// Al abrir: borra lo que dejó la actualización anterior y corrige la versión que muestra Windows. Una
+/// copia instalada con el nombre viejo se muda. Devuelve el programa con el que hay que seguir.
+pub fn settle(exe: &Path, updated: bool) -> PathBuf {
     if let Some(folder) = exe.parent() {
         clean(folder);
     }
-    if updated && let Ok(places) = Places::usual() && places.exe() == exe {
-        rename_links(&places);
-        let _ = register(&places, exe);
+    let Ok(places) = Places::usual() else { return exe.into() };
+    if places.exe() == exe {
+        forget_old(&places);
+        if updated {
+            let _ = register(&places, exe);
+        }
+    } else if places.old_exe() == exe {
+        let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        match put(&places, false) {
+            Ok(()) => return places.exe(),
+            Err(e) => guard::log(&format!("no se pudo mudar la instalación: {e:#}")), // Sigue donde está.
+        }
     }
-}
-
-/// Los accesos directos de antes pasan a tener el nombre nuevo.
-fn rename_links(places: &Places) {
-    for path in &places.shortcuts {
-        let _ = fs::rename(path.with_file_name(OLD_LINK), path);
-    }
+    exe.into()
 }
 
 fn clean(folder: &Path) {
@@ -152,7 +185,10 @@ fn clean(folder: &Path) {
 /// El programa puede estar en Descargas o en el escritorio: solo cuentan los nombres propios.
 fn is_leftover(path: &Path) -> bool {
     let name = path.file_name().unwrap_or_default().to_string_lossy();
-    let id = name.strip_prefix(OLD).or(name.strip_prefix(NEW)).and_then(|rest| rest.strip_suffix(".exe"));
+    // Una versión anterior, al pasar a esta, deja la suya apartada con el nombre viejo.
+    let own = name.strip_prefix("Parlanda").or(name.strip_prefix(BEFORE));
+    let id = own.and_then(|rest| rest.strip_prefix("-vieja-").or(rest.strip_prefix("-nueva-")));
+    let id = id.and_then(|rest| rest.strip_suffix(".exe"));
     id.is_some_and(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()))
 }
 
@@ -193,7 +229,7 @@ pub fn uninstall() -> Result<()> {
         guard::message("Cierra Parlanda antes de desinstalarla.", MB_OK | MB_ICONWARNING);
         return Ok(());
     }
-    let question = "¿Desinstalar Parlanda?\n\nTus grupos guardados se conservan en %APPDATA%\\DSLite, \
+    let question = "¿Desinstalar Parlanda?\n\nTus grupos guardados se conservan en %APPDATA%\\Parlanda, \
                     por si la vuelves a instalar.";
     if guard::message(question, MB_YESNO | MB_ICONQUESTION) != IDYES {
         return Ok(());
@@ -202,7 +238,7 @@ pub fn uninstall() -> Result<()> {
 }
 
 fn remove(places: &Places) -> Result<()> {
-    rename_links(places);
+    forget_old(places);
     for path in &places.shortcuts {
         let _ = fs::remove_file(path);
     }
@@ -227,28 +263,28 @@ mod tests {
     use super::*;
     use std::{thread::sleep, time::Duration};
     use windows::Win32::System::{
-        Com::{COINIT_MULTITHREADED, CoInitializeEx, STGM_READ},
+        Com::{COINIT_MULTITHREADED, STGM_READ},
         Registry::{RRF_RT_REG_SZ, RegGetValueW},
     };
 
     #[test]
     fn usual_places_exist() {
         let places = Places::usual().unwrap();
-        assert!(places.exe().ends_with(r"AppData\Local\Programs\DSLite\DSLite.exe"), "{:?}", places.exe());
+        assert!(places.exe().ends_with(r"AppData\Local\Programs\Parlanda\Parlanda.exe"), "{:?}", places.exe());
         assert!(places.shortcuts.iter().all(|p| p.parent().unwrap().is_dir()), "{:?}", places.shortcuts);
     }
 
     #[test]
     fn only_its_own_leftovers_are_deleted() {
-        assert!(is_leftover(Path::new(r"C:\x\DSLite-vieja-123.exe")) && is_leftover(Path::new("DSLite-nueva-9.exe")));
-        for other in ["DSLite.exe", "DSLite-vieja-.exe", "DSLite-vieja-foto.exe", "vieja-123.exe", "DSLite-vieja-1.txt"] {
+        assert!(is_leftover(Path::new(r"C:\x\Parlanda-vieja-123.exe")) && is_leftover(Path::new("DSLite-nueva-9.exe")));
+        for other in ["Parlanda.exe", "DSLite.exe", "Parlanda-vieja-.exe", "Parlanda-vieja-foto.exe", "vieja-123.exe", "Parlanda-vieja-1.txt"] {
             assert!(!is_leftover(Path::new(other)), "{other}");
         }
     }
 
     #[test]
     fn a_failed_swap_keeps_the_program() {
-        let folder = std::env::temp_dir().join(format!("dslite cambio {}", std::process::id()));
+        let folder = std::env::temp_dir().join(format!("parlanda cambio {}", std::process::id()));
         fs::create_dir_all(&folder).unwrap();
         let exe = folder.join("mi app.exe");
         fs::write(&exe, "uno").unwrap();
@@ -265,22 +301,49 @@ mod tests {
         fs::remove_dir_all(folder).unwrap();
     }
 
+    /// Con qué comando se desinstala, según el registro.
+    fn read(key: &str) -> Option<String> {
+        let (mut text, mut size) = ([0u16; 512], 1024);
+        let (key, name) = (HSTRING::from(key), HSTRING::from("UninstallString"));
+        let into = Some(text.as_mut_ptr().cast());
+        let result =
+            unsafe { RegGetValueW(HKEY_CURRENT_USER, &key, &name, RRF_RT_REG_SZ, None, into, Some(&mut size)) };
+        result.is_ok().then(|| String::from_utf16_lossy(&text[..size as usize / 2 - 1]))
+    }
+
     #[test]
     fn installs_updates_and_leaves_nothing_behind() {
         let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
-        let base = std::env::temp_dir().join(format!("dslite prueba {}", std::process::id()));
+        let base = std::env::temp_dir().join(format!("parlanda prueba {}", std::process::id()));
         let places = Places {
-            folder: base.join("Programs").join("DSLite"),
+            folder: base.join("Programs").join("Parlanda"),
             shortcuts: vec![base.join("uno").join("Parlanda.lnk"), base.join("dos").join("Parlanda.lnk")],
-            registry: format!(r"Software\DSLite-prueba-{}", std::process::id()),
+            registry: format!(r"Software\Parlanda-prueba-{}", std::process::id()),
+            old_folder: base.join("Programs").join(BEFORE),
+            old_registry: format!(r"Software\Parlanda-prueba-{}-antes", std::process::id()),
         };
+        // Como la dejó la 0.10.1, con algo que guardó el usuario en la misma carpeta.
+        fs::create_dir_all(&places.old_folder).unwrap();
+        for file in ["DSLite.exe", "DSLite-vieja-7.exe", "apuntes.txt"] {
+            fs::write(places.old_folder.join(file), file).unwrap();
+        }
+        let old = Places { registry: places.old_registry.clone(), ..places };
+        register(&old, &old.old_exe()).unwrap();
+        assert!(read(&old.registry).is_some());
+        let places = Places { registry: old.registry.replace("-antes", ""), ..old };
         for path in &places.shortcuts {
             fs::create_dir_all(path.parent().unwrap()).unwrap();
-            fs::write(path.with_file_name(OLD_LINK), "de la 0.9.0").unwrap();
         }
-        put(&places).unwrap();
-        assert!(places.shortcuts.iter().all(|p| p.exists() && !p.with_file_name(OLD_LINK).exists()));
-        put(&places).unwrap(); // Encima de una instalada: queda una sola, y la anterior aparte.
+        fs::write(places.shortcuts[0].with_file_name("DSLite.lnk"), "de la 0.9.0").unwrap();
+        // Al mudarse sola no agrega el acceso que el usuario había borrado.
+        put(&places, false).unwrap();
+        assert!(places.shortcuts[0].exists() && !places.shortcuts[1].exists());
+        assert!(!places.shortcuts[0].with_file_name("DSLite.lnk").exists() && read(&places.old_registry).is_none());
+        let left: Vec<_> = fs::read_dir(&places.old_folder).unwrap().flatten().map(|f| f.file_name()).collect();
+        assert_eq!(left, ["apuntes.txt"]);
+        fs::remove_file(places.old_folder.join("apuntes.txt")).unwrap();
+        put(&places, true).unwrap();
+        assert!(!places.old_folder.exists() && places.shortcuts[1].exists()); // Encima de una instalada: queda una sola, y la anterior aparte.
         assert_eq!(fs::metadata(places.exe()).unwrap().len(), fs::metadata(std::env::current_exe().unwrap()).unwrap().len());
         assert_eq!(fs::read_dir(&places.folder).unwrap().flatten().filter(|f| is_leftover(&f.path())).count(), 1);
 
@@ -294,19 +357,10 @@ mod tests {
             let target = String::from_utf16_lossy(&target);
             assert_eq!(fs::canonicalize(target.trim_end_matches('\0')).unwrap(), fs::canonicalize(places.exe()).unwrap());
         }
-        let read = || {
-            let (mut text, mut size) = ([0u16; 512], 1024);
-            let (key, name) = (HSTRING::from(&places.registry), HSTRING::from("UninstallString"));
-            let into = Some(text.as_mut_ptr().cast());
-            let result = unsafe {
-                RegGetValueW(HKEY_CURRENT_USER, &key, &name, RRF_RT_REG_SZ, None, into, Some(&mut size))
-            };
-            result.is_ok().then(|| String::from_utf16_lossy(&text[..size as usize / 2 - 1]))
-        };
-        assert_eq!(read().unwrap(), format!("\"{}\" {UNINSTALL}", places.exe().display()));
+        assert_eq!(read(&places.registry).unwrap(), format!("\"{}\" {UNINSTALL}", places.exe().display()));
 
         remove(&places).unwrap();
-        assert!(places.shortcuts.iter().all(|p| !p.exists()) && read().is_none());
+        assert!(places.shortcuts.iter().all(|p| !p.exists()) && read(&places.registry).is_none());
         for _ in 0..50 {
             if !places.folder.exists() {
                 break;

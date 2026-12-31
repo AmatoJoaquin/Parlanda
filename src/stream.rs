@@ -1227,7 +1227,7 @@ mod tests {
                 timeBeginPeriod(1);
                 let class = WNDCLASSW {
                     lpfnWndProc: Some(procedure),
-                    lpszClassName: w!("DSLitePrueba"),
+                    lpszClassName: w!("ParlandaPrueba"),
                     ..Default::default()
                 };
                 RegisterClassW(&class);

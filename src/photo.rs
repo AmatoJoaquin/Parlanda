@@ -248,7 +248,7 @@ pub mod tests {
 
     /// Un archivo con ese contenido, listo como foto.
     fn prepared(name: &str, bytes: &[u8]) -> Result<Vec<u8>> {
-        let path = std::env::temp_dir().join(format!("dslite foto {} {name}", std::process::id()));
+        let path = std::env::temp_dir().join(format!("parlanda foto {} {name}", std::process::id()));
         fs::write(&path, bytes).unwrap();
         let photo = prepare(&path);
         fs::remove_file(path).unwrap();

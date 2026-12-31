@@ -31,6 +31,7 @@ Sin cuentas y sin servidor propio.
 - Salas temporales y grupos permanentes, con subgrupos y administradores. Hasta 10 personas, o 50 en un grupo de Educación.
 - Pantalla o ventana a 60 FPS con su sonido, codificada por la tarjeta de video.
 - Cámara, chat privado temporal y voz privada con una persona.
+- En una clase, pizarra para quien la da, en una hoja vacía o encima de la pantalla que comparte, y botón para levantar la mano.
 - El chat vive solo en memoria: se borra al terminar.
 
 <div align="center">
@@ -59,8 +60,6 @@ cargo build --release --bin parlanda
 El programa queda en `target\release\parlanda.exe`.
 
 Las actualizaciones entre amigos solo se aceptan con la firma de quien publica. Una copia compilada por ti funciona, pero no se reparte sola. Para publicar tu propia versión, borra `assets/firma.pub` y ejecuta dos veces `cargo run --bin firmar`, compilando la app entre una y otra. La primera crea tu clave en `firma.key`: no la compartas ni la subas.
-
-La app se llamaba antes DSLite. Ese nombre sigue en la carpeta de datos (`%APPDATA%\DSLite`), en la instalación y en los identificadores de red, para no cortar a quienes ya la usan.
 
 ## Licencia
 

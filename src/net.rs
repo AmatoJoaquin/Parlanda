@@ -33,6 +33,7 @@ use tokio::{
 
 use crate::{
     audio::{Audience, Chimes, Cue, Jitter, Mic},
+    board::{Board, Piece, Surface, pack},
     code::Keys,
     gpu::Size,
     group::{Book, MAIN, Membership, Scope, Signed},
@@ -52,14 +53,17 @@ const MAX_CHAT_LINES: usize = 500;
 const MAX_FRAME: usize = 64 * 1024;
 
 /// Al conectarse se elige la mayor que conozcan los dos: con la 3 no hay mensajes privados, y con
-/// la 4 no hay admins, subgrupos ni segunda transmisión, y con la 5 no se puede seguir a un grupo que
-/// cambió de código. A quien usa una vieja no se le puede mandar
-/// nada que no conozca porque corta la conexión.
-const MESH: &[u8] = b"dslite/malla/6";
+/// la 4 no hay admins, subgrupos ni segunda transmisión, con la 5 no se puede seguir a un grupo que
+/// cambió de código, y con la 6 no hay pizarra ni manos levantadas. A quien usa una vieja no se le puede
+/// mandar nada que no conozca porque corta la conexión.
+const MESH: &[u8] = b"parlanda/malla/7";
+// Los nombres que siguen y los de las puertas son de cuando la app se llamaba DSLite. No se ven, y si
+// cambiaran nadie con una versión anterior podría conectarse.
+const MOVING_MESH: &[u8] = b"dslite/malla/6";
 const GROUP_MESH: &[u8] = b"dslite/malla/5";
 const PRIVATE_MESH: &[u8] = b"dslite/malla/4";
 const OLD_MESH: &[u8] = b"dslite/malla/3";
-const MESHES: [&[u8]; 5] = [MESH, GROUP_MESH, PRIVATE_MESH, OLD_MESH, update::ALPN];
+const MESHES: [&[u8]; 6] = [MESH, MOVING_MESH, GROUP_MESH, PRIVATE_MESH, OLD_MESH, update::ALPN];
 const DOOR: &[u8] = b"dslite/puerta/3";
 /// La que además dice para qué es el grupo. Uno que no es Gaming solo tiene esta: las versiones que no
 /// la conocen no pasarían de 10 personas, y así se enteran de que tienen que actualizar.
@@ -80,6 +84,8 @@ const RECONNECT: Duration = Duration::from_secs(45);
 const IDLE: Duration = Duration::from_secs(15);
 /// Cada cuánto se pregunta quiénes están en las otras salas del grupo.
 const LOOK_AROUND: Duration = Duration::from_secs(12);
+/// Cuánto se junta lo que se dibuja antes de mandarlo.
+const INK: Duration = Duration::from_millis(120);
 /// Lo que se le da a quien sacaron para que se entere y se vaya solo.
 const FAREWELL: Duration = Duration::from_secs(2);
 
@@ -193,6 +199,26 @@ enum Msg {
     // Lo que sigue, desde la malla 6.
     /// Quien fundó el grupo le cambió el código, y este es el nuevo. Lo otro es para qué es.
     Moved(String, Option<Signed<Scope>>),
+    // Lo que sigue, desde la malla 7.
+    /// Hace cuántos segundos levantó la mano, o `None` si la bajó.
+    Hand(Option<u32>),
+    /// Un admin le baja la mano a quien recibe el mensaje.
+    Lower,
+    /// Abre una pizarra vacía, vacía la que había o la cierra.
+    Board(Option<Surface>),
+    Ink(Vec<Piece>),
+    /// Los trazos que se borran.
+    Erase(Vec<u32>),
+}
+
+/// Lo que se dibujó y todavía no se les mandó a los demás.
+#[derive(Default)]
+struct Desk {
+    board: Option<Board>,
+    fresh: Vec<Piece>,
+    erased: Vec<u32>,
+    /// Ya hay quien lo mande dentro de un momento.
+    leaving: bool,
 }
 
 /// Quiénes están en una sala del grupo a la que no se entró.
@@ -272,6 +298,8 @@ pub struct Peer {
     /// Un admin lo silenció.
     silenced: AtomicBool,
     streams: Mutex<(bool, Option<Size>)>,
+    hand: Mutex<Option<Instant>>,
+    board: Mutex<Option<Board>>,
 }
 
 /// Lo necesario para volver a una sala como la misma persona.
@@ -321,6 +349,10 @@ pub struct Member {
     pub extra: Option<Size>,
     /// Si el grupo cambia de código, su app lo sigue sola.
     pub follows: bool,
+    /// Desde cuándo tiene la mano levantada.
+    pub hand: Option<Instant>,
+    /// Su versión muestra la pizarra y las manos.
+    pub board: bool,
 }
 
 /// Si los demás ya pueden entrar con el código.
@@ -375,6 +407,8 @@ pub struct Room {
     sharing: Mutex<Option<Size>>,
     /// Lo mismo que `Peer::streams`, de este equipo.
     streams: Mutex<(bool, Option<Size>)>,
+    hand: Mutex<Option<Instant>>,
+    desk: Mutex<Desk>,
     keys: Keys,
     net: Net,
     ep: Endpoint,
@@ -576,6 +610,8 @@ impl Room {
             gains: Default::default(),
             sharing: Default::default(),
             streams: Default::default(),
+            hand: Default::default(),
+            desk: Default::default(),
             keys,
             net,
             ep,
@@ -677,10 +713,13 @@ impl Room {
                     camera,
                     extra: extra.filter(|_| !p.lost.load(Relaxed)),
                     follows,
+                    hand: *p.hand.lock().unwrap(),
+                    board: p.knows_class(),
                 }
             })
             .collect();
-        members.sort_by_key(|m| m.name.to_lowercase());
+        // Primero quien pidió la palabra, en el orden en que la pidió.
+        members.sort_by_key(|m| (m.hand.is_none(), m.hand, m.name.to_lowercase()));
         members
     }
 
@@ -758,6 +797,109 @@ impl Room {
         self.broadcast_state();
     }
 
+    // --- La clase ---
+
+    pub fn hand(&self) -> Option<Instant> {
+        *self.hand.lock().unwrap()
+    }
+
+    pub fn raise_hand(&self, up: bool) {
+        {
+            let mut hand = self.hand.lock().unwrap();
+            if hand.is_some() == up {
+                return;
+            }
+            *hand = up.then(Instant::now);
+        }
+        self.peers().iter().for_each(|p| p.tell_class(Msg::Hand(up.then_some(0))));
+        self.changed();
+    }
+
+    /// Le baja la mano a alguien. Solo le hace caso a un admin.
+    pub fn lower_hand(&self, id: EndpointId) {
+        if let Some(peer) = self.peers.lock().unwrap().get(&id) {
+            peer.tell_class(Msg::Lower);
+        }
+    }
+
+    /// Cierra la pizarra propia o abre una vacía, que reemplaza a la que hubiera.
+    pub fn set_board(&self, surface: Option<Surface>) {
+        let mut desk = self.desk.lock().unwrap();
+        if surface.is_none() && desk.board.is_none() {
+            return;
+        }
+        // Lo que ya se le estaba mandando a alguien era de la anterior.
+        desk.fresh.clear();
+        desk.erased.clear();
+        desk.board = surface.map(Board::new);
+        self.peers().iter().for_each(|p| p.tell_class(Msg::Board(surface)));
+        drop(desk);
+        self.changed();
+    }
+
+    /// Dibuja en la pizarra propia. Devuelve si entró.
+    pub fn draw(self: &Arc<Self>, piece: Piece) -> bool {
+        let mut desk = self.desk.lock().unwrap();
+        let Some(board) = &mut desk.board else { return false };
+        if !board.add(piece.clone()) {
+            return false;
+        }
+        match desk.fresh.last_mut().filter(|last| last.id == piece.id) {
+            Some(last) => last.points.extend(piece.points),
+            None => desk.fresh.push(piece),
+        }
+        self.send_soon(&mut desk);
+        true
+    }
+
+    pub fn erase(self: &Arc<Self>, ids: &[u32]) {
+        let mut desk = self.desk.lock().unwrap();
+        let Some(board) = &mut desk.board else { return };
+        board.erase(ids);
+        desk.erased.extend(ids);
+        self.send_soon(&mut desk);
+    }
+
+    /// Los demás leen hasta diez mensajes por segundo: lo que se dibuja se junta un momento.
+    fn send_soon(self: &Arc<Self>, desk: &mut Desk) {
+        if std::mem::replace(&mut desk.leaving, true) {
+            return;
+        }
+        let room = self.clone();
+        self.runtime.spawn(async move {
+            sleep(INK).await;
+            let mut desk = room.desk.lock().unwrap();
+            desk.leaving = false;
+            room.send_ink(&mut desk);
+        });
+    }
+
+    /// Un trazo borrado no vuelve a aparecer: siempre se puede mandar primero lo dibujado.
+    fn send_ink(&self, desk: &mut Desk) {
+        let peers = self.peers();
+        for pieces in pack(std::mem::take(&mut desk.fresh)) {
+            peers.iter().for_each(|p| p.tell_class(Msg::Ink(pieces.clone())));
+        }
+        let erased = std::mem::take(&mut desk.erased);
+        if !erased.is_empty() {
+            peers.iter().for_each(|p| p.tell_class(Msg::Erase(erased.clone())));
+        }
+    }
+
+    /// Lo que se ve en una clase: las pizarras de los admins. `None` es la propia.
+    pub fn with_boards(&self, mut show: impl FnMut(Option<EndpointId>, &Board)) {
+        let Some(me) = self.member().filter(|me| me.scope() == Scope::Education) else { return };
+        if me.i_am_admin() && let Some(board) = &self.desk.lock().unwrap().board {
+            show(None, board);
+        }
+        for peer in self.live() {
+            let admin = peer.card.lock().unwrap().is_some_and(|card| me.is_admin(&card));
+            if admin && let Some(board) = &*peer.board.lock().unwrap() {
+                show(Some(peer.id), board);
+            }
+        }
+    }
+
     // --- El grupo ---
 
     /// Cuántos entran en esta sala.
@@ -807,7 +949,7 @@ impl Room {
     fn follows(&self, peer: &Peer) -> bool {
         let (me, card) = (self.member(), *peer.card.lock().unwrap());
         let welcome = me.zip(card).is_some_and(|(me, card)| !me.is_expelled(&card));
-        welcome && peer.conn.alpn() == MESH && !peer.lost.load(Relaxed)
+        welcome && [MESH, MOVING_MESH].contains(&peer.conn.alpn()) && !peer.lost.load(Relaxed)
     }
 
     /// Le cambia el código al grupo. Pasan los que están en esta sala; a los demás hay que dárselo.
@@ -1163,7 +1305,7 @@ impl Room {
             return false;
         }
         let result = timeout(HANDSHAKE, async {
-            let options = ConnectOptions::new().with_additional_alpns([GROUP_MESH, PRIVATE_MESH, OLD_MESH].map(<[u8]>::to_vec).to_vec());
+            let options = ConnectOptions::new().with_additional_alpns([MOVING_MESH, GROUP_MESH, PRIVATE_MESH, OLD_MESH].map(<[u8]>::to_vec).to_vec());
             let conn = self.ep.connect_with_opts(addr, MESH, options).await?.await?;
             let (mut send, mut recv) = conn.open_bi().await?;
             write(&mut send, &self.hello("llama", id)).await?;
@@ -1204,6 +1346,8 @@ impl Room {
             card: Default::default(),
             silenced: false.into(),
             streams: Default::default(),
+            hand: Default::default(),
+            board: Default::default(),
         });
         let capacity = self.capacity();
         let returning = {
@@ -1281,6 +1425,18 @@ impl Room {
         }
         let (camera, extra) = *self.streams.lock().unwrap();
         peer.tell(Msg::Streams { camera, extra });
+        if let Some(since) = self.hand() {
+            peer.tell_class(Msg::Hand(Some(since.elapsed().as_secs() as u32)));
+        }
+        {
+            let mut desk = self.desk.lock().unwrap();
+            // Lo pendiente va antes: si no, le llegaría también después de la copia entera.
+            self.send_ink(&mut desk);
+            if let Some(board) = &desk.board {
+                peer.tell_class(Msg::Board(Some(board.surface)));
+                board.messages().into_iter().for_each(|pieces| peer.tell_class(Msg::Ink(pieces)));
+            }
+        }
         // Si volvió tras un corte, se retoma lo que se estaba viendo.
         for extra in [false, true] {
             if self.video_of(extra).is_watching(id) {
@@ -1343,6 +1499,39 @@ impl Room {
                 Ok(Msg::Book(book)) => self.learn(book),
                 Ok(Msg::Moved(code, scope)) => self.follow(&peer, &code, scope).await,
                 Ok(Msg::Around(news)) => self.saw_around(news),
+                Ok(Msg::Hand(since)) => {
+                    let was = peer.hand.lock().unwrap().is_some();
+                    let ago = Duration::from_secs(since.unwrap_or_default().min(24 * 3600).into());
+                    *peer.hand.lock().unwrap() = since.map(|_| Instant::now().checked_sub(ago).unwrap_or_else(Instant::now));
+                    // Al llegar a una clase con manos levantadas no hay a quién avisarle de nuevo.
+                    if since == Some(0) && !was && self.scope() == Scope::Education && self.is_admin() {
+                        self.announce(Cue::Hand);
+                    }
+                    self.changed();
+                }
+                Ok(Msg::Lower) => {
+                    let card = *peer.card.lock().unwrap();
+                    if card.is_some_and(|card| self.member().is_some_and(|me| me.is_admin(&card))) {
+                        self.raise_hand(false);
+                    }
+                }
+                // Si es de un admin se mira al mostrarla: puede que todavía no se sepa que lo es.
+                Ok(Msg::Board(surface)) => {
+                    *peer.board.lock().unwrap() = surface.filter(|_| self.scope() == Scope::Education).map(Board::new);
+                    self.changed();
+                }
+                Ok(Msg::Ink(pieces)) => {
+                    if let Some(board) = &mut *peer.board.lock().unwrap() {
+                        pieces.into_iter().for_each(|piece| _ = board.add(piece));
+                    }
+                    self.changed();
+                }
+                Ok(Msg::Erase(ids)) => {
+                    if let Some(board) = &mut *peer.board.lock().unwrap() {
+                        board.erase(&ids);
+                    }
+                    self.changed();
+                }
                 Ok(Msg::State(mut new)) => {
                     new.name = clean(&new.name, MAX_NAME);
                     new.addr.id = peer.id;
@@ -1843,7 +2032,18 @@ impl Peer {
         tells_streams(&self.conn)
     }
 
-    /// Un mensaje de los que solo conoce la malla nueva: a las demás no se les manda.
+    fn knows_class(&self) -> bool {
+        self.conn.alpn() == MESH
+    }
+
+    /// Como `tell`, para lo que se conoce desde la malla 7.
+    fn tell_class(&self, msg: Msg) {
+        if self.knows_class() {
+            let _ = self.tx.send(msg);
+        }
+    }
+
+    /// Un mensaje de los que se conocen desde la malla 5: a las anteriores no se les manda.
     fn tell(&self, msg: Msg) {
         if self.knows_groups() {
             let _ = self.tx.send(msg);
@@ -1987,7 +2187,7 @@ pub async fn look_group(
 
 /// Si por esa conexión pueden venir dos videos a la vez, y cada uno empieza diciendo cuál es.
 pub fn tells_streams(conn: &Connection) -> bool {
-    [MESH, GROUP_MESH].contains(&conn.alpn())
+    [MESH, MOVING_MESH, GROUP_MESH].contains(&conn.alpn())
 }
 
 /// La otra punta contestó, pero no conoce este protocolo: una de las dos versiones es más nueva.
@@ -2922,6 +3122,100 @@ pub mod tests {
         assert_eq!(join(&net, &old, "Otra").await.err(), Some(Fail::NotFound));
         ana.leave().await;
         beto.leave().await;
+    }
+
+    fn boards(room: &Room) -> Vec<(Option<EndpointId>, Surface, usize)> {
+        let mut found = Vec::new();
+        room.with_boards(|who, board| {
+            found.push((who, board.surface, board.strokes().iter().map(|s| s.points.len()).sum()));
+        });
+        found
+    }
+
+    fn line(id: u32, points: u16) -> Piece {
+        Piece { id, ink: 0, wide: 0, points: (0..points).map(|i| (i, i)).collect() }
+    }
+
+    /// La mano y la pizarra llegan, también a quien entra después; y solo valen las de un admin.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_class_raises_hands_and_sees_the_board() {
+        let net = Net::Local(MemoryLookup::new());
+        let profe = open(&net, Membership::found("Álgebra", Scope::Education), "Profe").await.unwrap();
+        until("código listo", || profe.entry() == Entry::Open).await;
+        let code = profe.code.clone();
+        let (ana, beto) = (join(&net, &code, "Ana").await.unwrap(), join(&net, &code, "Beto").await.unwrap());
+        until("se ven", || [&profe, &ana, &beto].iter().all(|r| names(r).len() == 2)).await;
+        until("saben quién enseña", || [&ana, &beto].iter().all(|r| r.member().unwrap().has_admin())).await;
+
+        beto.raise_hand(true);
+        until("la primera mano", || profe.members()[0].hand.is_some() && names(&profe)[0] == "Beto").await;
+        sleep(Duration::from_millis(1100)).await;
+        ana.raise_hand(true);
+        until("en el orden en que la levantaron", || profe.members().iter().all(|m| m.hand.is_some())).await;
+        assert_eq!(names(&profe), ["Beto", "Ana"]);
+
+        assert!(!profe.draw(line(1, 5)), "sin pizarra no hay dónde");
+        profe.set_board(Some(Surface::Blank));
+        assert!(profe.draw(line(1, 5)) && profe.draw(line(1, 5)) && profe.draw(line(2, 3)));
+        until("la ven", || boards(&ana) == [(Some(profe.id()), Surface::Blank, 13)]).await;
+        // Una cuarta persona entra mientras dibuja: ni le falta ni le llega repetido.
+        let carla = tokio::spawn({
+            let (net, code) = (net.clone(), code.clone());
+            async move { join(&net, &code, "Carla").await.unwrap() }
+        });
+        for id in 10..110 {
+            assert!(profe.draw(line(id, 7)));
+            sleep(Duration::from_millis(15)).await;
+        }
+        let carla = carla.await.unwrap();
+        profe.erase(&[2]);
+        let whole = [(Some(profe.id()), Surface::Blank, 710)];
+        until("todos ven lo mismo", || [&ana, &beto, &carla].iter().all(|r| boards(r) == whole)).await;
+        until("y las manos", || names(&carla)[..2] == ["Beto", "Ana"]).await;
+
+        // Un alumno no le baja la mano a otro, ni le pone una pizarra a la clase.
+        ana.lower_hand(beto.id());
+        ana.set_board(Some(Surface::Blank));
+        ana.draw(line(1, 4));
+        profe.lower_hand(ana.id());
+        until("el profesor sí la baja", || ana.hand().is_none()).await;
+        until("se enteran", || beto.members().iter().all(|m| m.hand.is_none())).await;
+        assert!(beto.hand().is_some() && boards(&beto) == whole && boards(&ana) == whole);
+
+        profe.set_board(Some(Surface::Screen));
+        until("vacía otra vez", || boards(&beto) == [(Some(profe.id()), Surface::Screen, 0)]).await;
+        profe.set_board(None);
+        until("se cierra", || [&profe, &ana, &beto, &carla].iter().all(|r| boards(r).is_empty())).await;
+        for room in [profe, ana, beto, carla] {
+            room.leave().await;
+        }
+    }
+
+    /// Con la 0.10.1 la clase sigue igual, pero no recibe lo que no conoce.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_board_does_not_cut_off_the_previous_version() {
+        let net = Net::Local(MemoryLookup::new());
+        let profe = open(&net, Membership::found("Álgebra", Scope::Education), "Profe").await.unwrap();
+        until("código listo", || profe.entry() == Entry::Open).await;
+        let old = [MOVING_MESH, GROUP_MESH, PRIVATE_MESH, OLD_MESH, update::ALPN];
+        let ep = bind(&net, SecretKey::generate(), &old).await.unwrap();
+        let info = Info { creator: ep.id(), ..profe.info.clone() };
+        let code = profe.code.clone();
+        profe.set_board(Some(Surface::Blank));
+        profe.draw(line(1, 5));
+        let vieja = Room::start(code.clone().into(), info, derive(&code).await, ep, "Vieja", net.clone(), silent());
+        profe.dial(vieja.ep.addr()).await;
+        until("se conocen", || profe.members().first().is_some_and(|m| m.card.is_some())).await;
+        assert!(!profe.members()[0].board && profe.members()[0].follows);
+        profe.draw(line(2, 5));
+        vieja.raise_hand(true);
+        sleep(INK * 3).await;
+        profe.say("sigue");
+        until("sigue conectada", || texts(&vieja).contains(&"sigue".into())).await;
+        assert!(boards(&vieja).is_empty() && profe.members()[0].hand.is_none());
+        for room in [profe, vieja] {
+            room.leave().await;
+        }
     }
 
     /// Con la 0.9.0 el grupo sigue como siempre, pero no puede pasar solo al código nuevo.

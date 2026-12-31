@@ -14,7 +14,7 @@ use iroh::{PublicKey, SecretKey};
 const SECRET: &str = "firma.key";
 const PUBLIC: &str = "assets/firma.pub";
 const BUILT: &str = "target/release/parlanda.exe";
-const READY: &str = "publicar/DSLite.exe";
+const READY: &str = "publicar/Parlanda.exe";
 
 fn main() -> Result<()> {
     if !Path::new(SECRET).exists() {
@@ -48,7 +48,7 @@ fn main() -> Result<()> {
     fs::create_dir_all("publicar")?;
     // Puede estar abierto, y Windows no deja pisarlo, pero sí cambiarle el nombre. Si no se puede
     // borrar todavía, lo borra la app al volver a abrirse.
-    let old = format!("publicar/DSLite-vieja-{}.exe", std::process::id());
+    let old = format!("publicar/Parlanda-vieja-{}.exe", std::process::id());
     let open = fs::rename(READY, &old).is_ok();
     if let Err(e) = fs::write(READY, ready) {
         if open {

@@ -348,6 +348,8 @@ pub enum Cue {
     Left,
     Muted,
     Unmuted,
+    /// Alguien levantó la mano.
+    Hand,
 }
 
 /// Avisos cortos que se mezclan con las voces: salen por la misma salida y no vuelven como eco.
@@ -378,6 +380,7 @@ impl Chimes {
             Cue::Left => &[784.0, 523.0],
             Cue::Muted => &[330.0],
             Cue::Unmuted => &[660.0],
+            Cue::Hand => &[880.0, 880.0],
         };
         for pair in out.chunks_exact_mut(2) {
             let Some(note) = notes.get(*at / Self::NOTE) else { return };

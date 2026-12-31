@@ -6,6 +6,7 @@ use std::{
     fs,
     io::ErrorKind,
     path::{Path, PathBuf},
+    sync::LazyLock,
     thread::sleep,
     time::{Duration, Instant},
 };
@@ -47,9 +48,25 @@ pub struct Group {
 pub fn folder() -> Option<PathBuf> {
     // Las pruebas tocan los botones de verdad, y una borró los grupos de quien las corría.
     if cfg!(test) {
-        return Some(std::env::temp_dir().join(format!("dslite datos {}", std::process::id())));
+        return Some(std::env::temp_dir().join(format!("parlanda datos {}", std::process::id())));
     }
-    Some(PathBuf::from(std::env::var_os("APPDATA")?).join("DSLite"))
+    static FOLDER: LazyLock<Option<PathBuf>> =
+        LazyLock::new(|| Some(adopt(Path::new(&std::env::var_os("APPDATA")?), Duration::from_secs(2))));
+    FOLDER.clone()
+}
+
+/// Hasta la 0.10 la carpeta se llamaba DSLite: pasa entera al nombre nuevo. Si otro programa la tiene
+/// tomada se usa donde está, y se intenta la próxima vez.
+fn adopt(base: &Path, patience: Duration) -> PathBuf {
+    let (new, old) = (base.join("Parlanda"), base.join("DSLite"));
+    let started = Instant::now();
+    while !new.exists() && old.exists() && fs::rename(&old, &new).is_err() {
+        if started.elapsed() > patience {
+            return old;
+        }
+        sleep(Duration::from_millis(50));
+    }
+    new
 }
 
 fn path() -> Option<PathBuf> {
@@ -216,6 +233,31 @@ mod tests {
     use std::os::windows::fs::OpenOptionsExt;
 
     #[test]
+    fn what_was_saved_under_the_old_name_comes_along() {
+        let base = std::env::temp_dir().join(format!("parlanda mudanza {}", std::process::id()));
+        let (old, new) = (base.join("DSLite"), base.join("Parlanda"));
+        assert_eq!(adopt(&base, Duration::ZERO), new, "la primera vez no hay nada que traer");
+        fs::create_dir_all(&old).unwrap();
+        for file in ["config.json", "grupos.json", "sala.json", "foto.jpg"] {
+            fs::write(old.join(file), file).unwrap();
+        }
+        // Con un archivo tomado por otro programa se sigue donde estaba, sin perder nada.
+        use std::os::windows::fs::OpenOptionsExt;
+        let taken = fs::OpenOptions::new().read(true).share_mode(1).open(old.join("config.json")).unwrap();
+        assert_eq!(adopt(&base, Duration::ZERO), old);
+        assert!(!new.exists() && fs::read_dir(&old).unwrap().count() == 4);
+        drop(taken);
+        assert_eq!(adopt(&base, Duration::from_secs(5)), new);
+        assert!(!old.exists() && fs::read_dir(&new).unwrap().count() == 4);
+        // Si después se usa una versión vieja, lo suyo no pisa lo nuevo.
+        fs::create_dir_all(&old).unwrap();
+        fs::write(old.join("grupos.json"), "otro").unwrap();
+        assert_eq!(adopt(&base, Duration::ZERO), new);
+        assert_eq!(fs::read(new.join("grupos.json")).unwrap(), b"grupos.json");
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
     fn tests_never_touch_the_real_settings() {
         let real = PathBuf::from(std::env::var_os("APPDATA").unwrap());
         assert!([folder(), path(), room_path(), groups_path()].iter().flatten().all(|path| !path.starts_with(&real)));
@@ -239,7 +281,7 @@ mod tests {
 
     #[test]
     fn saved_groups_survive_a_file_that_cannot_be_read() {
-        let folder = std::env::temp_dir().join(format!("dslite config {}", std::process::id()));
+        let folder = std::env::temp_dir().join(format!("parlanda config {}", std::process::id()));
         let path = folder.join("config.json");
         let new = Config::read(&path);
         assert!(new.groups.is_empty() && !new.unread, "la primera vez no hay nada que leer");

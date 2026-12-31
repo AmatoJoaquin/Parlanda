@@ -1,6 +1,6 @@
 [package]
 name = "parlanda"
-version = "0.10.1"
+version = "0.11.0"
 edition = "2024"
 license = "GPL-3.0-only"
 description = "Voz, chat, cámara y pantalla entre amigos, sin servidor propio"

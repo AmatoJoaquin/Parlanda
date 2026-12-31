@@ -278,7 +278,7 @@ pub mod tests {
     /// Un video de `size` con la mitad de arriba roja, la de abajo a la izquierda verde y el resto azul.
     pub fn fake(id: u64, size: Size, frames: i64) {
         start_media_foundation().unwrap();
-        let path = std::env::temp_dir().join(format!("dslite camara {} {id}.mp4", std::process::id()));
+        let path = std::env::temp_dir().join(format!("parlanda camara {} {id}.mp4", std::process::id()));
         let kind = |subtype: &GUID| unsafe {
             let kind = MFCreateMediaType().unwrap();
             kind.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video).unwrap();

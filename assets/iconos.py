@@ -18,7 +18,7 @@ from svgelements import Circle, Path as Line, Rect
 
 HERE = Path(__file__).parent
 ICONS = ("mic mic-off sound sound-off copy done remove warning screen full small download settings send "
-         "open shut camera video minimize maximize restore").split()
+         "open shut camera video minimize maximize restore hand board pen eraser undo trash").split()
 FIRST, UNITS, SCALE = 0xE000, 2400, 100
 SVG = "{http://www.w3.org/2000/svg}"
 

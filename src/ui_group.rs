@@ -488,6 +488,9 @@ impl Session {
             response.on_hover_text(hint).clicked()
         };
         let name = member.name.as_str();
+        if member.hand.is_some() && act(ui, "Bajar la mano", false, "Se la baja cuando ya habló.") {
+            self.room.lower_hand(member.id);
+        }
         if me.is_founder(&me.me()) {
             let on = me.is_admin(&card);
             let text = if on { "Quitarle el admin" } else { "Nombrar admin" };

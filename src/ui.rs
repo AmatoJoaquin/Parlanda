@@ -19,6 +19,7 @@ use egui::{
 
 use crate::{
     audio::{Audio, Device, SILENCE, Sound, apps, devices, gain},
+    board::Surface,
     camera::cameras,
     capture::{Source, Target, process_of, targets},
     code,
@@ -45,6 +46,9 @@ use windows::Win32::UI::Input::KeyboardAndMouse::GetActiveWindow;
 #[path = "ui_group.rs"]
 mod group;
 use group::{Glances, MAIN_NAME, Manage, badge};
+#[path = "ui_board.rs"]
+mod board;
+use board::{Pen, Sheet, blank, paint};
 #[path = "ui_cards.rs"]
 mod cards;
 use cards::{Card, SMOKE, backdrop, card, glass, reflection, shine, stage};
@@ -103,6 +107,12 @@ pub mod icon {
     pub const MINIMIZE: &str = "\u{E012}";
     pub const MAXIMIZE: &str = "\u{E013}";
     pub const RESTORE: &str = "\u{E014}";
+    pub const HAND: &str = "\u{E015}";
+    pub const BOARD: &str = "\u{E016}";
+    pub const PEN: &str = "\u{E017}";
+    pub const ERASER: &str = "\u{E018}";
+    pub const UNDO: &str = "\u{E019}";
+    pub const TRASH: &str = "\u{E01A}";
 }
 
 pub struct App {
@@ -378,6 +388,7 @@ struct Session {
     /// Desde cuándo hay alguien con conexión indirecta.
     indirect: Option<Instant>,
     permit: Permit,
+    pen: Pen,
 }
 
 type Noted = (Vec<EndpointId>, bool, bool, BTreeMap<EndpointId, String>);
@@ -471,7 +482,19 @@ impl Session {
             full: None,
             indirect: None,
             permit: Permit::Unknown,
+            pen: Pen::default(),
         }
+    }
+
+    /// Las pizarras abiertas y de quién son: `None` es la propia.
+    fn boards(&self) -> Vec<(Option<EndpointId>, Surface)> {
+        let mut found = Vec::new();
+        self.room.with_boards(|who, board| found.push((who, board.surface)));
+        found
+    }
+
+    fn my_board(&self) -> Option<Surface> {
+        self.boards().into_iter().find(|(who, _)| who.is_none()).map(|(_, surface)| surface)
     }
 
     /// Lo que transmito: la pantalla, la cámara o las dos.
@@ -1025,7 +1048,8 @@ impl Session {
         let choosing = self.choosing.is_some() || self.settings.is_some() || self.managing.is_some();
         // En una clase o una llamada lo principal son las personas, aunque nadie tenga cámara.
         let gathered = scope != Scope::Gaming && !self.room.peers().is_empty();
-        let videos = gathered || !self.watching.is_empty() || (self.mine().next().is_some() && !config.hide_preview);
+        let written = self.boards().iter().any(|(_, surface)| *surface == Surface::Blank);
+        let videos = gathered || written || !self.watching.is_empty() || (self.mine().next().is_some() && !config.hide_preview);
         let busy = choosing || videos;
         let beside = busy && wide && !config.hide_chat;
         let reading = !busy || (!wide && self.reading);
@@ -1121,6 +1145,12 @@ impl Session {
             self.camera = None;
             self.problem = Some(format!("Se apagó tu cámara: {failure}.").into());
         }
+        if self.broadcast.is_none() && self.my_board() == Some(Surface::Screen) {
+            self.room.set_board(None); // Era sobre la pantalla que se compartía.
+        }
+        if self.room.is_admin() {
+            self.room.raise_hand(false); // Lo nombraron admin: ya no la necesita.
+        }
         let members = self.room.members();
         self.watching.retain(|watching| {
             // Ante un corte se espera: si vuelve, el video sigue solo.
@@ -1167,6 +1197,7 @@ impl Session {
                 muted: m.muted,
                 lost: m.link == Link::Lost,
                 admin: group.as_ref().zip(m.card).is_some_and(|(me, card)| me.is_admin(&card)),
+                hand: m.hand.is_some(),
             })
             .collect();
         cards.push(Card {
@@ -1178,6 +1209,7 @@ impl Session {
             muted: self.room.muted.load(Relaxed),
             lost: false,
             admin: false,
+            hand: self.room.hand().is_some(),
         });
         let shown = self.room.scope() != Scope::Gaming || cards.iter().any(|card| card.feed.is_some());
         cards.retain(|card| card.feed.is_some() || (everyone && shown));
@@ -1195,8 +1227,11 @@ impl Session {
         let camera = |feed: Feed| member(feed).map_or(my_camera == Some(feed), |m| is_camera(m, feed.extra));
         let screens = self.watching.iter().map(|w| w.feed).chain(own.iter().map(|(feed, _)| *feed));
         let screens = screens.filter(|feed| !camera(*feed)).count();
-        let cards = self.cards(&members, config, faces, screens == 0);
-        let (places, spots) = stage(ui.available_rect_before_wrap(), screens, cards.len());
+        let boards = self.boards();
+        let blanks: Vec<_> = boards.iter().filter(|(_, surface)| *surface == Surface::Blank).map(|(who, _)| *who).collect();
+        let cards = self.cards(&members, config, faces, screens + blanks.len() == 0);
+        let (places, spots) = stage(ui.available_rect_before_wrap(), screens + blanks.len(), cards.len());
+        let teaches = self.room.scope() == Scope::Education && self.room.is_admin();
         let mut chosen = None;
 
         for (one, place) in cards.iter().zip(spots) {
@@ -1208,6 +1243,12 @@ impl Session {
             chosen = one.feed.zip(action).or(chosen);
         }
         let mut places = places.into_iter();
+        for (who, place) in blanks.into_iter().zip(&mut places) {
+            let name = members.iter().find(|m| Some(m.id) == who).map_or("", |m| &m.name);
+            let pen = who.is_none().then_some(&mut self.pen);
+            let builder = egui::UiBuilder::new().max_rect(place).id_salt(("pizarra", who));
+            ui.scope_builder(builder, |ui| blank(ui, &self.room, who, name, pen));
+        }
         let shown = self.watching.iter_mut().map(|w| (w.feed, w.screen.clone(), Some(w)));
         let shown = shown.chain(own.into_iter().map(|(feed, screen)| (feed, screen, None)));
         for (feed, screen, watching) in shown.filter(|(feed, ..)| !camera(*feed)) {
@@ -1215,11 +1256,29 @@ impl Session {
             let picture = pictures.get(&feed).copied();
             let view = self.views.entry(feed).or_default();
             let builder = egui::UiBuilder::new().max_rect(place).id_salt(feed);
-            let show = |ui: &mut Ui| video(ui, &screen, watching, member(feed), picture, view);
-            let action = ui.scope_builder(builder, show).inner;
+            let who = (feed.from != me).then_some(feed.from);
+            let over = boards.contains(&(who, Surface::Screen));
+            let drawing = over && who.is_none();
+            let pen = (drawing || (teaches && boards.iter().all(|(who, _)| who.is_some()))).then_some(drawing);
+            let action = ui.scope_builder(builder, |ui| {
+                if drawing {
+                    self.pen.tools(ui, &self.room, Surface::Screen);
+                }
+                let shown = video(ui, &screen, watching, member(feed), picture, view, pen);
+                let sheet = shown.place.filter(|_| over).map(|place| Sheet { place, visible: view.visible() });
+                if let Some(sheet) = sheet {
+                    if drawing {
+                        self.pen.draw(ui, &self.room, &shown.response, sheet);
+                    }
+                    paint(&self.room, who, ui, sheet);
+                }
+                shown.action
+            });
+            let action = action.inner;
             chosen = action.map(|action| (feed, action)).or(chosen);
         }
         match chosen {
+            Some((_, Action::Draw)) => self.pen.open(&self.room, Surface::Screen),
             Some((feed, Action::Full)) => self.full = Some((feed, Instant::now())),
             Some((feed, Action::Close)) => {
                 self.views.remove(&feed);
@@ -1373,7 +1432,14 @@ impl Session {
         let area = ui.ctx().content_rect();
         let response = ui.allocate_rect(area, Sense::click_and_drag());
         ui.painter().rect_filled(area, CornerRadius::ZERO, Color32::BLACK);
-        picture_in(ui, area, &response, picture, self.views.entry(feed).or_default());
+        let view = self.views.entry(feed).or_default();
+        let place = picture_in(ui, area, &response, picture, view, true);
+        let visible = view.visible();
+        let who = (feed.from != self.room.id()).then_some(feed.from);
+        // La segunda transmisión es siempre la cámara.
+        if !feed.extra && self.boards().contains(&(who, Surface::Screen)) {
+            paint(&self.room, who, ui, Sheet { place, visible });
+        }
 
         let size = vec2((area.width() - 48.0).min(860.0), BAR + 18.0);
         let bar = egui::Rect::from_center_size(area.center_bottom() - vec2(0.0, size.y / 2.0 + 24.0), size);
@@ -1656,11 +1722,17 @@ impl Session {
                 });
             }
             let whispered = self.room.whispered();
+            let mut hands: Vec<_> = members.iter().filter_map(|m| m.hand).chain(self.room.hand()).collect();
+            hands.sort();
             for member in members {
                 let marked = whispered.contains_key(&member.id);
                 let known = group.as_ref().zip(member.card);
                 let (status, color) = match &member {
                     m if m.link == Link::Lost => ("Reconectando…".into(), ACCENT),
+                    Member { hand: Some(since), .. } => {
+                        let place = hands.iter().filter(|other| *other <= since).count();
+                        (format!("Pide hablar, {place}.º"), ACCENT)
+                    }
                     _ if known.is_some_and(|(me, card)| me.is_muted(&card)) => ("Lo silenció un admin".into(), DANGER),
                     m if m.deafened => ("No escucha".into(), WEAK),
                     _ if marked => match &config.keys.whisper {
@@ -1693,6 +1765,7 @@ impl Session {
                     open: Some(open),
                     admin: known.is_some_and(|(me, card)| me.is_admin(&card)),
                     marked,
+                    hand: member.hand.is_some(),
                     photo: faces.get(ui.ctx(), Some(member.id), &member.photo, 16.0),
                 };
                 let fill = if open { RAISED } else { Color32::TRANSPARENT };
@@ -1802,7 +1875,8 @@ impl Session {
         let (area, _) = ui.allocate_exact_size(vec2(ui.available_width(), BAR), Sense::hover());
         let (size, end) = if area.width() > 860.0 { (88.0, 84.0) } else { (66.0, 70.0) };
         let ends = if self.room.is_creator() { 2.0 } else { 1.0 };
-        let free = area.width() - (size + SPACE) * 5.0 - (end + SPACE) * ends;
+        let class = self.room.scope() == Scope::Education;
+        let free = area.width() - (size + SPACE) * if class { 6.0 } else { 5.0 } - (end + SPACE) * ends;
         let mine = free.min(300.0);
         let gap = (free - mine) / 2.0;
         let at = |x: f32, width: f32| egui::Rect::from_min_size(area.min + vec2(x, 0.0), vec2(width, BAR));
@@ -1820,9 +1894,12 @@ impl Session {
         self.voice_buttons(ui, control(0.0), control(1.0));
         self.video_button(ui, control(2.0), false);
         self.video_button(ui, control(3.0), true);
+        if class {
+            self.class_button(ui, control(4.0));
+        }
         let lines = [(icon::SETTINGS, 16.0), ("Ajustes", 13.0)];
         let open = self.settings.is_some().then_some(ON);
-        if bar_button(ui, control(4.0), &lines, "Ajustes de sonido y teclas", open).clicked() {
+        if bar_button(ui, control(if class { 5.0 } else { 4.0 }), &lines, "Ajustes de sonido y teclas", open).clicked() {
             self.settings = if self.settings.is_some() { None } else { Some(apps()) };
             self.choosing = None;
             self.managing = None;
@@ -1844,6 +1921,34 @@ impl Session {
             self.confirm_close = bar_button(ui, last(1.0), &lines, "Cerrar para todos", None).clicked();
         }
         bar_button(ui, last(0.0), &[("Salir", 15.0)], "Salir", None).clicked().then_some(Exit::Leave)
+    }
+
+    /// En una clase: la pizarra para quien la da, y la mano para los demás.
+    fn class_button(&mut self, ui: &mut Ui, place: egui::Rect) {
+        if !self.room.is_admin() {
+            let up = self.room.hand().is_some();
+            let (text, name) = if up { ("Bajar", "Bajar la mano") } else { ("Levantar", "Levantar la mano") };
+            if bar_button(ui, place, &[(icon::HAND, 16.0), (text, 13.0)], name, up.then_some(ON)).clicked() {
+                self.room.raise_hand(!up);
+            }
+            return;
+        }
+        let open = self.my_board().is_some();
+        let (text, name, look) = match open {
+            true if self.pen.is_closing() => ("¿Cerrar?", "Toca otra vez para cerrarla: se borra lo dibujado", Some(OFF)),
+            true => ("Pizarra", "Cerrar la pizarra", Some(ON)),
+            false => ("Pizarra", "Abrir una pizarra", None),
+        };
+        if !bar_button(ui, place, &[(icon::BOARD, 16.0), (text, 13.0)], name, look).clicked() {
+            return;
+        }
+        let away = self.reading || self.choosing.is_some() || self.settings.is_some() || self.managing.is_some();
+        (self.reading, self.choosing, self.settings, self.managing) = (false, None, None, None);
+        match open {
+            false => self.pen.open(&self.room, Surface::Blank),
+            true if away => {} // Estaba tapada: alcanza con volver a ella.
+            true => self.pen.close(&self.room),
+        }
     }
 
     /// Compartir la pantalla o la cámara. Las dos a la vez, solo un admin.
@@ -2165,9 +2270,20 @@ impl Session {
 enum Action {
     Close,
     Full,
+    /// Abrir la pizarra encima de la pantalla propia.
+    Draw,
+}
+
+struct Shown {
+    action: Option<Action>,
+    response: Response,
+    /// Dónde quedó la imagen.
+    place: Option<egui::Rect>,
 }
 
 /// Una pantalla compartida con sus controles. La propia no trae `watching`: no se oye ni tiene volumen.
+/// `pen` dice si se está dibujando encima, o `None` si no se puede: al dibujar los controles son otros y
+/// el mouse no la mueve.
 fn video(
     ui: &mut Ui,
     screen: &stream::Screen,
@@ -2175,7 +2291,9 @@ fn video(
     member: Option<&Member>,
     picture: Option<(TextureId, Size)>,
     view: &mut View,
-) -> Option<Action> {
+    pen: Option<bool>,
+) -> Shown {
+    let drawing = pen == Some(true);
     let mut action = None;
     let own = watching.is_none();
     let name = match member {
@@ -2183,7 +2301,7 @@ fn video(
         None => "Tu transmisión",
     };
     let roomy = ui.available_width() > 300.0;
-    row(ui, 32.0, |ui| {
+    let header = |ui: &mut Ui| {
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             let close = if own { "Ocultar tu transmisión".into() } else { format!("Dejar de ver a {name}") };
             if icon_button(ui, icon::REMOVE, &close, &close, 32.0).clicked() {
@@ -2192,6 +2310,12 @@ fn video(
             let (full, hint) = ("Pantalla completa", "Pantalla completa, también con doble clic. La rueda acerca.");
             if picture.is_some() && icon_button(ui, icon::FULL, full, hint, 32.0).clicked() {
                 action = Some(Action::Full);
+            }
+            if own && picture.is_some() && pen == Some(false) {
+                let (name, hint) = ("Dibujar sobre tu pantalla", "Dibujar sobre tu pantalla. Lo ven quienes la miran.");
+                if icon_button(ui, icon::PEN, name, hint, 32.0).clicked() {
+                    action = Some(Action::Draw);
+                }
             }
             if let Some(watching) = watching {
                 stream_sound(ui, watching, name, roomy);
@@ -2209,22 +2333,27 @@ fn video(
                 ui.add(Label::new(detail).truncate());
             });
         });
-    });
-    let (area, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
+    };
+    if !drawing {
+        row(ui, 32.0, header);
+    }
+    let sense = if drawing { Sense::drag() } else { Sense::click_and_drag() };
+    let (area, response) = ui.allocate_exact_size(ui.available_size(), sense);
     response.widget_info(|| WidgetInfo::labeled(WidgetType::Image, true, if own { name.into() } else { format!("Ver pantalla de {name}") }));
     ui.painter().rect_filled(area, CornerRadius::same(8), Color32::BLACK);
-    match picture {
-        Some(picture) => picture_in(ui, area, &response, picture, view),
+    let place = match picture {
+        Some(picture) => Some(picture_in(ui, area, &response, picture, view, !drawing)),
         None => {
             let failed = screen.failed.load(Relaxed);
             let text = if failed { "No se puede mostrar en este equipo" } else { "Esperando la imagen…" };
             ui.painter().text(area.center(), Align2::CENTER_CENTER, text, FontId::proportional(15.0), WEAK);
+            None
         }
-    }
+    };
     if response.double_clicked() && picture.is_some() {
         action = Some(Action::Full);
     }
-    action
+    Shown { action, response, place }
 }
 
 /// El sonido de lo que comparte `name`, de derecha a izquierda.
@@ -2384,8 +2513,16 @@ impl View {
     }
 }
 
-/// Dibuja un video. La rueda lo acerca, arrastrar lo mueve, y un recuadro muestra dónde se está.
-fn picture_in(ui: &Ui, area: egui::Rect, response: &Response, (texture, size): (TextureId, Size), view: &mut View) {
+/// Dibuja un video. La rueda lo acerca, arrastrar lo mueve si `moves`, y un recuadro muestra dónde se
+/// está. Devuelve el lugar que ocupa.
+fn picture_in(
+    ui: &Ui,
+    area: egui::Rect,
+    response: &Response,
+    (texture, size): (TextureId, Size),
+    view: &mut View,
+    moves: bool,
+) -> egui::Rect {
     let size = vec2(size.0 as f32, size.1 as f32);
     let scale = (area.width() / size.x).min(area.height() / size.y);
     let place = egui::Rect::from_center_size(area.center(), size * scale);
@@ -2405,7 +2542,7 @@ fn picture_in(ui: &Ui, area: egui::Rect, response: &Response, (texture, size): (
             view.zoom_by(1.25f32.powf(turns), at.clamp(Vec2::ZERO, Vec2::splat(1.0)));
         }
     }
-    if response.dragged() {
+    if moves && response.dragged() {
         view.go_to(view.center - response.drag_delta() / place.size() / view.zoom);
     }
 
@@ -2430,6 +2567,7 @@ fn picture_in(ui: &Ui, area: egui::Rect, response: &Response, (texture, size): (
         painter.rect_filled(back, CornerRadius::same(4), BACK);
         painter.galley(back.min + vec2(6.0, 2.0), label, TEXT);
     }
+    place
 }
 
 /// Alto de los botones de la barra de abajo.
@@ -2521,6 +2659,7 @@ struct Person<'a> {
     /// Si se ve lo que se puede hacer, o `None` si no hay nada.
     open: Option<bool>,
     marked: bool,
+    hand: bool,
     photo: Option<TextureId>,
 }
 
@@ -2591,6 +2730,10 @@ impl Person<'_> {
         }
         if let Some(glyph) = self.off {
             painter.text(egui::pos2(right, center.y), Align2::RIGHT_CENTER, glyph, FontId::proportional(15.0), DANGER);
+            right -= 22.0;
+        }
+        if self.hand {
+            painter.text(egui::pos2(right, center.y), Align2::RIGHT_CENTER, icon::HAND, FontId::proportional(16.0), ACCENT);
             right -= 22.0;
         }
         let left = center.x + 27.0;
@@ -3540,6 +3683,195 @@ mod tests {
                 std::fs::write(folder.join(format!("{name} {}x{}.rgba", size.0, size.1)), bytes).unwrap();
             }
             took
+        }
+    }
+
+    /// Un profesor y sus alumnos, en un grupo de Educación.
+    async fn lesson(students: &[&str]) -> (Arc<Room>, Vec<Arc<Room>>) {
+        let net = Net::Local(iroh::address_lookup::memory::MemoryLookup::new());
+        let member = Membership::found("Álgebra I", Scope::Education);
+        let code = member.code.clone();
+        let quiet: Notify = Arc::new(|| {});
+        let teacher = Room::create(Kind::Group, "Álgebra I", member, "Profe", net.clone(), quiet.clone()).await.unwrap();
+        while teacher.entry() != Entry::Open {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let mut rooms = Vec::new();
+        for name in students {
+            rooms.push(Room::join(code.clone(), name, net.clone(), quiet.clone()).await.unwrap());
+        }
+        let all = |room: &Arc<Room>| {
+            let members = room.members();
+            members.len() == students.len() && members.iter().all(|m| m.card.is_some())
+        };
+        while !all(&teacher) || !rooms.iter().all(|r| all(r) && r.member().unwrap().has_admin()) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        (teacher, rooms)
+    }
+
+    /// Lo que ve de la pizarra: cuántos trazos y de qué color es el último.
+    fn written(room: &Room) -> Option<(usize, Option<u8>)> {
+        let mut found = None;
+        room.with_boards(|_, board| found = Some((board.strokes().len(), board.strokes().last().map(|s| s.ink))));
+        found
+    }
+
+    async fn soon(what: &str, done: impl Fn() -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !done() {
+            assert!(Instant::now() < deadline, "no pasó: {what}");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    /// La pizarra y la mano, tocando los botones. Abre el micrófono unos segundos.
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore]
+    async fn real_a_class_with_a_board_and_hands() {
+        let (teacher, students) = lesson(&["Ana", "Beto"]).await;
+        let ana = students[0].clone();
+        let mut pupil = Bench::new(ana.clone(), Config::default());
+        let mut bench = Bench::new(teacher.clone(), Config::default());
+        bench.session.room.set_deafened(true);
+        pupil.session.room.set_deafened(true);
+
+        pupil.click("Levantar la mano");
+        soon("levanta la mano", || teacher.members()[0].hand.is_some()).await;
+        bench.click("Ana, Pide hablar, 1.º");
+        bench.find("Ana, sin cámara, con la mano levantada");
+        bench.click("Bajar la mano: Ana");
+        soon("el profesor la baja", || ana.hand().is_none()).await;
+        pupil.find("Levantar la mano");
+
+        bench.click("Abrir una pizarra");
+        let drag = |bench: &mut Bench, from: Vec2, to: Vec2| {
+            let sheet = bench.find("Tu pizarra");
+            let at = |part: Vec2| sheet.min + part * sheet.size();
+            let button = egui::PointerButton::Primary;
+            let press = |pos, pressed| egui::Event::PointerButton { pos, button, pressed, modifiers: Default::default() };
+            bench.frame(vec![egui::Event::PointerMoved(at(from))]);
+            bench.frame(vec![press(at(from), true)]);
+            for i in 1..=10 {
+                bench.frame(vec![egui::Event::PointerMoved(at(from + (to - from) * i as f32 / 10.0))]);
+            }
+            bench.frame(vec![press(at(to), false)]);
+        };
+        drag(&mut bench, vec2(0.1, 0.2), vec2(0.9, 0.2));
+        bench.click("Azul");
+        bench.click("Trazo medio");
+        drag(&mut bench, vec2(0.1, 0.8), vec2(0.9, 0.8));
+        soon("lo ven", || students.iter().all(|r| written(r) == Some((2, Some(4))))).await;
+        pupil.find("Lo que dibuja Profe");
+        let mut ends = Vec::new();
+        ana.with_boards(|_, board| ends = board.strokes().iter().map(|s| (s.points[0], *s.points.last().unwrap(), s.wide)).collect());
+        for (((x1, y1), (x2, y2), wide), (y, thick)) in ends.into_iter().zip([(0.2, 1), (0.8, 2)]) {
+            let near = |a: u16, b: f32| (a as f32 / 65535.0 - b).abs() < 0.01;
+            assert!(near(x1, 0.1) && near(x2, 0.9) && near(y1, y) && near(y2, y) && wide == thick);
+        }
+        bench.click("Goma");
+        drag(&mut bench, vec2(0.5, 0.1), vec2(0.5, 0.3)); // Cruza solo el primero.
+        soon("borra uno", || written(&ana) == Some((1, Some(4)))).await;
+        bench.click("Rojo"); // Deja la goma.
+        drag(&mut bench, vec2(0.2, 0.5), vec2(0.4, 0.5));
+        soon("sigue dibujando", || written(&ana) == Some((2, Some(2)))).await;
+        bench.click("Quitar el último trazo");
+        soon("lo quita", || written(&ana) == Some((1, Some(4)))).await;
+
+        // Nada de lo dibujado se pierde con un solo clic.
+        bench.click("Borrar todo");
+        assert_eq!(written(&teacher).unwrap().0, 1);
+        bench.click("Sí, borrar todo");
+        soon("vacía", || written(&ana) == Some((0, None))).await;
+        drag(&mut bench, vec2(0.2, 0.5), vec2(0.4, 0.5));
+        bench.click("Cerrar la pizarra");
+        assert!(written(&teacher).is_some());
+
+        // Todo entra en la ventana más chica, y nada queda tapado.
+        for size in [vec2(720.0, 480.0), vec2(960.0, 640.0)] {
+            bench.size = size;
+            let names = ["Blanco", "Amarillo", "Rojo", "Verde", "Azul", "Trazo grueso", "Goma", "Quitar el último trazo", "Borrar todo", "Tu pizarra"];
+            let places: Vec<_> = names.iter().map(|name| bench.find(name)).collect();
+            let seen = bench.frame(vec![]).1;
+            let closes = seen.iter().filter(|(label, _)| label == "Sí, cerrar la pizarra").map(|(_, place)| *place);
+            let places: Vec<_> = places.into_iter().chain(closes).collect();
+            assert_eq!(places.len(), names.len() + 1);
+            for (i, place) in places.iter().enumerate() {
+                assert!(egui::Rect::from_min_size(egui::Pos2::ZERO, size).contains_rect(*place) && place.width() > 20.0, "{place} en {size}");
+                assert!(places[..i].iter().all(|other| !other.shrink(0.5).intersects(*place)), "se tapan en {size}: {places:?}");
+            }
+        }
+        bench.click("Sí, cerrar la pizarra");
+        soon("se cierra", || written(&ana).is_none()).await;
+
+        // Encima de lo que comparte: se abre desde su propia pantalla, y se cierra con ella.
+        bench.size = vec2(1200.0, 900.0);
+        bench.session.start_screen(targets()[0].source, Some(720), Sound::Off);
+        bench.pictures.insert(teacher.id().into(), (TextureId::default(), (1280, 720)));
+        bench.click("Dibujar sobre tu pantalla");
+        bench.find("Negro");
+        let place = bench.find("Tu transmisión").center();
+        bench.click_at(place);
+        soon("un punto", || written(&ana) == Some((1, Some(2)))).await;
+        bench.click("Dejar de compartir");
+        bench.frame(vec![]);
+        soon("se va con la pantalla", || written(&ana).is_none()).await;
+        tokio::task::spawn_blocking(move || drop((bench, pupil))).await.unwrap();
+        for room in students.into_iter().chain([teacher]) {
+            room.leave().await;
+        }
+    }
+
+    /// Capturas de una clase con pizarra, y lo que cuesta dibujar una llena. Usa la GPU y el micrófono.
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore]
+    async fn gpu_a_board_in_class() {
+        use crate::board::{MAX_POINTS, Piece};
+        let (teacher, students) = lesson(&["Ana", "Beto", "Carla", "Dani", "Emilia Fernández", "Fede", "Gabi"]).await;
+        students[4].raise_hand(true);
+        tokio::time::sleep(Duration::from_millis(1100)).await;
+        students[1].raise_hand(true);
+        teacher.set_board(Some(Surface::Blank));
+        let mut id = 0;
+        let mut line = |ink, wide, points: &mut dyn Iterator<Item = (f32, f32)>| {
+            id += 1;
+            let points = points.map(|(x, y)| ((x * 65535.0) as u16, (y * 65535.0) as u16)).collect();
+            assert!(teacher.draw(Piece { id, ink, wide, points }));
+        };
+        line(0, 0, &mut [(0.1, 0.8), (0.9, 0.8)].into_iter());
+        line(0, 0, &mut [(0.5, 0.92), (0.5, 0.08)].into_iter());
+        line(1, 1, &mut (0..80).map(|i| i as f32 / 79.0).map(|t| (0.2 + t * 0.6, 0.8 - 0.62 * (1.0 - (2.0 * t - 1.0).powi(2)))));
+        line(4, 1, &mut (0..90).map(|i| i as f32 / 89.0).map(|t| (0.12 + t * 0.76, 0.5 + 0.18 * (t * 12.0).sin())));
+        line(2, 2, &mut (0..40).map(|i| i as f32 / 39.0 * 6.29).map(|a| (0.5 + 0.03 * a.cos(), 0.18 + 0.053 * a.sin())));
+        soon("todos la ven", || students.iter().all(|r| written(r) == Some((5, Some(2))))).await;
+        let mut canvas = Canvas::new();
+        let mut views = Vec::new();
+        for (name, room) in [("pizarra-profe", &teacher), ("pizarra-alumno", &students[1])] {
+            room.set_deafened(true);
+            let mut bench = Bench::new(room.clone(), Config::default());
+            for size in [vec2(1280.0, 800.0), vec2(720.0, 480.0)] {
+                for save in [None, None, Some(name)] {
+                    let Bench { session, pictures, config, devices, updates, faces, .. } = &mut bench;
+                    canvas.draw(size, save, |ui| drop(session.show(ui, pictures, config, devices, updates, faces)));
+                }
+            }
+            views.push(bench);
+        }
+        for fill in [0, MAX_POINTS / 40 / 3, MAX_POINTS / 40 - 8] {
+            for i in 0..fill as u32 {
+                let (x, y) = ((i % 30) as f32 / 31.0, (i / 30) as f32 / 26.0);
+                let points = (0..40).map(|k| (((x + k as f32 / 1400.0) * 65535.0) as u16, ((y + (k as f32).sin() / 90.0 + 0.02) * 65535.0) as u16));
+                teacher.draw(Piece { id: 1000 + fill as u32 * 1000 + i, ink: 0, wide: 1, points: points.collect() });
+            }
+            let Bench { session, pictures, config, devices, updates, faces, .. } = &mut views[0];
+            let took: Duration = (0..60)
+                .map(|_| canvas.draw(vec2(1920.0, 1040.0), None, |ui| drop(session.show(ui, pictures, config, devices, updates, faces))))
+                .sum();
+            eprintln!("dibujar 1920x1040 con {:?} trazos: {:.2} ms de CPU", written(&teacher).unwrap().0, took.as_secs_f32() * 1000.0 / 60.0);
+        }
+        tokio::task::spawn_blocking(move || drop(views)).await.unwrap();
+        for room in students.into_iter().chain([teacher]) {
+            room.leave().await;
         }
     }
 

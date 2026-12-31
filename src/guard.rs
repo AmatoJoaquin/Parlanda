@@ -30,7 +30,8 @@ pub const ANOTHER: &str = "--otra";
 pub const FAILED: i32 = 101;
 /// Código de salida para seguir con la versión que se acaba de descargar.
 pub const REPLACED: i32 = 102;
-/// Existe mientras la app está abierta.
+/// Existe mientras la app está abierta. Conserva el nombre viejo para no abrirse junto a una versión
+/// anterior, que mira este mismo.
 const RUNNING: PCWSTR = w!("DSLite-abierta");
 
 /// Por qué el guardián volvió a abrir la app.
@@ -49,7 +50,7 @@ pub fn is_return() -> Option<Return> {
 /// porque de una falla del driver de video no se vuelve desde adentro.
 pub fn supervise(updated: bool) -> anyhow::Result<()> {
     let exe = std::env::current_exe()?;
-    install::settle(&exe, updated);
+    let exe = install::settle(&exe, updated);
     let mut falls: Vec<Instant> = Vec::new();
     loop {
         let mut app = Command::new(&exe);
@@ -74,7 +75,7 @@ pub fn supervise(updated: bool) -> anyhow::Result<()> {
         if falls.len() > 3 {
             message(
                 "Parlanda se cerró varias veces seguidas y no se pudo recuperar.\n\n\
-                 El detalle quedó en la carpeta %APPDATA%\\DSLite, en errores.txt.",
+                 El detalle quedó en la carpeta %APPDATA%\\Parlanda, en errores.txt.",
                 MB_OK | MB_ICONWARNING,
             );
             return Ok(());
@@ -206,7 +207,7 @@ mod tests {
 
     #[test]
     fn a_second_window_is_not_opened() {
-        let name = HSTRING::from(format!("DSLite-prueba-{}", std::process::id()));
+        let name = HSTRING::from(format!("Parlanda-prueba-{}", std::process::id()));
         let name = PCWSTR(name.as_ptr());
         let patience = Duration::from_millis(500);
         let other = unsafe { CreateMutexW(None, false, name) }.unwrap();

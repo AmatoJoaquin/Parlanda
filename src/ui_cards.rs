@@ -106,6 +106,8 @@ pub struct Card {
     pub muted: bool,
     pub lost: bool,
     pub admin: bool,
+    /// Tiene la mano levantada.
+    pub hand: bool,
 }
 
 /// Dónde va cada cosa: las pantallas y las tarjetas. Una pantalla manda, y las cámaras pasan a una
@@ -196,13 +198,14 @@ pub fn card(
     let round = CornerRadius::same(ROUND);
     let own = card.who.is_none();
     let response = ui.allocate_rect(place, Sense::click());
+    let up = if card.hand { ", con la mano levantada" } else { "" };
     let label = match (own, card.feed) {
         (true, Some(_)) => "Tu cámara".into(),
         (true, None) => "Tú, sin cámara".into(),
         (false, Some(_)) => format!("Cámara de {}", card.name),
         (false, None) => format!("{}, sin cámara", card.name),
     };
-    response.widget_info(|| WidgetInfo::labeled(WidgetType::Image, true, &label));
+    response.widget_info(|| WidgetInfo::labeled(WidgetType::Image, true, format!("{label}{up}")));
 
     let painter = ui.painter_at(place);
     painter.rect_filled(place, round, if card.feed.is_some() { FIELD } else { SIDE });
@@ -255,6 +258,12 @@ pub fn card(
     }
     let edge = if card.speaking { Stroke::new(2.5, LIVE) } else { Stroke::new(1.0, LINE) };
     painter.rect_stroke(place, round, edge, egui::StrokeKind::Inside);
+    if card.hand {
+        let radius = (place.height() * 0.13).clamp(8.0, 16.0);
+        let at = place.left_top() + Vec2::splat(radius + 5.0);
+        painter.circle_filled(at, radius, ACCENT);
+        painter.text(at, Align2::CENTER_CENTER, icon::HAND, FontId::proportional(radius * 1.25), ON_ACCENT);
+    }
 
     let mut action = None;
     if card.feed.is_some() {

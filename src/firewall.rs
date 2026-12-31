@@ -118,7 +118,7 @@ mod tests {
         let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
         assert!(system_folder().unwrap().join("netsh.exe").is_file());
         // Lo que conteste depende del equipo: acá importa que Windows entienda la pregunta.
-        allows(Path::new(r"C:\no existe\DSLite.exe")).unwrap();
+        allows(Path::new(r"C:\no existe\Parlanda.exe")).unwrap();
     }
 
     /// Con el firewall encendido y permiso para la app publicada.
@@ -126,14 +126,14 @@ mod tests {
     #[ignore]
     fn real_firewall_tells_who_is_allowed() {
         let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
-        let published = Path::new(env!("CARGO_MANIFEST_DIR")).join(r"publicar\DSLite.exe");
+        let published = Path::new(env!("CARGO_MANIFEST_DIR")).join(r"publicar\Parlanda.exe");
         let started = std::time::Instant::now();
         assert!(allows(&published).unwrap());
         eprintln!("leer las reglas: {:?}", started.elapsed());
-        assert!(!allows(Path::new(r"C:\no existe\DSLite.exe")).unwrap());
+        assert!(!allows(Path::new(r"C:\no existe\Parlanda.exe")).unwrap());
         assert!(blocks(), "el programa de prueba no tiene permiso");
         // La misma vía que "Permitir", solo para mirar: puede pedir confirmación.
-        netsh("advfirewall firewall show rule name=\"DSLite\"").unwrap();
+        netsh("advfirewall firewall show rule name=\"Parlanda\"").unwrap();
         assert!(netsh("advfirewall firewall show rule name=\"no existe\"").is_err());
     }
 }
