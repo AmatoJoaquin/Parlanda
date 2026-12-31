@@ -1,12 +1,44 @@
+<div align="center">
+
+<img src="assets/logo.svg" width="104" alt="Logo de Parlanda">
+
 # Parlanda
 
-Voz, chat, cámara y pantalla compartida para un grupo de amigos, sin cuentas y sin servidor propio. Para Windows 10 y 11, hecha en Rust.
+**Voz, chat, cámara y pantalla compartida entre amigos.**<br>
+Sin cuentas y sin servidor propio.
+
+<a href="https://github.com/AmatoJoaquin/Parlanda/releases/latest/download/Parlanda.exe"><img src="assets/readme/descargar.svg" width="300" alt="Descargar Parlanda para Windows"></a>
+
+<sub>Gratis · Windows 10 y 11 de 64 bits · No hace falta instalarla · <a href="https://github.com/AmatoJoaquin/Parlanda/releases/latest">Ver novedades</a></sub>
+
+<br>
+
+<img src="assets/readme/inicio.png" width="820" alt="Inicio de Parlanda: los grupos a la izquierda, y a la derecha quién está conectado y los subgrupos">
+
+</div>
+
+## Cómo empezar
+
+1. Descarga `Parlanda.exe` y ábrelo con doble clic.
+2. Escribe tu nombre, crea una sala y pásales el código a tus amigos.
+3. Ellos pegan el código y entran.
+
+> **Si aparece un aviso azul:** la primera vez, Windows puede mostrar "Windows protegió su PC", porque la app no tiene un certificado comercial. Se abre con "Más información" y después "Ejecutar de todas formas".
+
+## Qué ofrece
 
 - Se entra con un código de 10 caracteres. No hay registro.
 - Salas temporales y grupos permanentes, con subgrupos y administradores. Hasta 10 personas, o 50 en un grupo de Educación.
 - Pantalla o ventana a 60 FPS con su sonido, codificada por la tarjeta de video.
 - Cámara, chat privado temporal y voz privada con una persona.
 - El chat vive solo en memoria: se borra al terminar.
+
+<div align="center">
+<br>
+<img src="assets/readme/clase.png" width="820" alt="Una clase de Parlanda con 50 personas en tarjetas">
+<br>
+<sub>Un grupo de Educación con 50 personas simuladas</sub>
+</div>
 
 ## Privacidad y límites
 
@@ -17,7 +49,7 @@ Voz, chat, cámara y pantalla compartida para un grupo de amigos, sin cuentas y 
 
 ## Compilar
 
-Hace falta Rust estable y Visual Studio Build Tools 2022 con C++ y CMake. Si CMake está en otra carpeta, define la variable de entorno `CMAKE`.
+Hecha en Rust. Hace falta Rust estable y Visual Studio Build Tools 2022 con C++ y CMake. Si CMake está en otra carpeta, define la variable de entorno `CMAKE`.
 
 ```
 cargo test
