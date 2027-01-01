@@ -1,0 +1,501 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Parlanda: voz, chat, cámara y pantalla compartida</title>
+<meta name="description" content="Una app gratis para Windows: voz, chat, cámara y pantalla compartida entre amigos o en clase. Sin cuentas y sin servidor propio.">
+<meta name="theme-color" content="#0e0f14">
+<meta property="og:title" content="Parlanda">
+<meta property="og:description" content="Voz, chat, cámara y pantalla compartida entre amigos o en clase. Sin cuentas y sin servidor propio.">
+<meta property="og:type" content="website">
+<!-- Dirección completa: hay que cambiarla al pasar a un dominio propio. -->
+<meta property="og:image" content="https://amatojoaquin.github.io/Parlanda/portada.jpg">
+<link rel="icon" href="logo.svg" type="image/svg+xml">
+<style>
+/* Los colores son los de la app: src/ui.rs y src/ui_cards.rs. */
+:root {
+  --arriba: 52 34 24; --abajo: 14 49 70;
+  --base: #0e0f14; --texto: #ecedee; --suave: #b3b7be;
+  --ambar: #f2b24c; --ambar-vivo: #ffc66b; --ambar-fondo: #43320f; --sobre-ambar: #221806;
+  --verde: #58cf8b; --rojo: #f47c78; --rojo-fondo: #4a2628;
+  --vidrio: rgb(255 255 255 / .055); --alto: rgb(255 255 255 / .086); --encima: rgb(255 255 255 / .14);
+  --linea: rgb(255 255 255 / .133); --humo: rgb(18 19 23 / .8);
+  --radio: 14px;
+  color-scheme: dark;
+}
+[data-ambito="educacion"] { --arriba: 20 41 80; --abajo: 18 33 66; }
+[data-ambito="llamadas"] { --arriba: 18 51 44; --abajo: 14 49 58; }
+
+* { box-sizing: border-box; margin: 0; }
+html { scroll-padding-top: 96px; scrollbar-color: #7a808c var(--base); }
+body {
+  font: 400 1.0625rem/1.6 "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  color: var(--texto); background: var(--base); -webkit-font-smoothing: antialiased;
+}
+/* Las dos luces de la ventana. Quieto y en su propia capa: al bajar no se vuelve a pintar. */
+body::before {
+  content: ""; position: fixed; inset: 0; z-index: -1;
+  background:
+    radial-gradient(60vw 60vh at 0 0, rgb(var(--arriba)), rgb(var(--arriba) / .78) 50%, rgb(var(--arriba) / .37) 100%, rgb(var(--arriba) / .1) 150%, transparent 200%),
+    radial-gradient(80vw 80vh at 100% 100%, rgb(var(--abajo)), rgb(var(--abajo) / .78) 50%, rgb(var(--abajo) / .37) 100%, rgb(var(--abajo) / .1) 150%, transparent 200%);
+}
+::selection { background: var(--ambar); color: var(--sobre-ambar); }
+:focus-visible { outline: 2px solid var(--ambar); outline-offset: 3px; }
+a { color: var(--ambar); text-underline-offset: .2em; }
+a:hover { color: var(--ambar-vivo); }
+h1, h2, h3 { font-family: "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif; font-weight: 600; line-height: 1.12; letter-spacing: -.02em; text-wrap: balance; }
+h2 { font-size: clamp(1.75rem, 1.2rem + 2vw, 2.75rem); }
+p { text-wrap: pretty; }
+button { font: inherit; color: inherit; }
+.icono { width: 20px; height: 20px; flex: none; }
+.ancho { width: min(1240px, 100% - 32px); margin-inline: auto; }
+.oculto { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+
+/* El vidrio de la app: luz desde arriba y el canto encendido. */
+.vidrio {
+  position: relative; border: 1px solid var(--linea); border-radius: var(--radio);
+  background: linear-gradient(rgb(255 255 255 / .075), transparent 72px), var(--vidrio);
+}
+.vidrio::before {
+  content: ""; position: absolute; inset: -1px var(--radio) auto; height: 1px; pointer-events: none;
+  background: linear-gradient(90deg, rgb(255 255 255 / .12), rgb(255 255 255 / .5) 30%, rgb(255 255 255 / .12));
+}
+
+.boton {
+  display: inline-flex; align-items: center; justify-content: center; gap: 10px; min-height: 48px; padding: 10px 22px;
+  border-radius: 10px; background: var(--ambar); color: var(--sobre-ambar); font-weight: 600; text-decoration: none; white-space: nowrap;
+}
+.boton:hover { background: var(--ambar-vivo); color: var(--sobre-ambar); }
+
+/* Barra de arriba: es lo único que tiene algo pasando por detrás, y lo único que lo desenfoca. */
+.titulo {
+  position: sticky; top: 12px; z-index: 5; margin-top: 12px; height: 60px; padding: 0 8px 0 14px;
+  display: flex; align-items: center; gap: 28px; border-radius: 20px;
+  background: linear-gradient(rgb(255 255 255 / .1), rgb(255 255 255 / .03)), rgb(18 19 24 / .62);
+  -webkit-backdrop-filter: blur(14px) saturate(1.5) brightness(.8); backdrop-filter: blur(14px) saturate(1.5) brightness(.8);
+  box-shadow: 0 10px 30px rgb(0 0 0 / .28), inset 0 -1px 0 rgb(255 255 255 / .08);
+}
+.titulo::before { inset-inline: 20px; }
+.marca { display: flex; align-items: center; gap: 10px; font-weight: 600; color: var(--texto); text-decoration: none; margin-right: auto; }
+.marca:hover { color: var(--texto); }
+.marca img { width: 32px; height: 32px; }
+.titulo nav { display: flex; gap: 24px; }
+.titulo nav a { color: var(--texto); text-decoration: none; font-size: 1rem; padding: 8px 0; }
+.titulo nav a:hover { color: var(--ambar-vivo); }
+.titulo .boton { min-height: 44px; padding: 6px 18px; border-radius: 13px; }
+
+/* La sala */
+.sala { display: grid; grid-template: minmax(0, 1fr) auto / minmax(330px, 420px) minmax(0, 1fr); gap: 12px; margin-top: 12px; height: max(620px, min(100svh - 100px, 860px)); }
+.presentacion { grid-row: 1 / 3; padding: clamp(22px, 2.2vw, 34px); display: flex; flex-direction: column; align-items: flex-start; gap: 20px; }
+h1 { font-size: clamp(2.5rem, min(1rem + 3.4vw, 8svh), 4rem); letter-spacing: -.03em; }
+.presentacion p { color: var(--suave); }
+.presentacion .bajada { color: var(--texto); font-size: 1.125rem; }
+.presentacion .boton { width: 100%; min-height: 54px; }
+.chico { font-size: .9375rem; line-height: 1.5; }
+.presentacion .boton { margin-top: auto; }
+.escena { display: grid; grid-template-rows: auto minmax(0, 1fr); gap: 12px; padding: 14px; min-width: 0; }
+.cabeza { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 18px; }
+.cabeza strong { font-size: 1.125rem; font-weight: 600; }
+.cabeza .cuantos { color: var(--suave); font-size: .9375rem; font-variant-numeric: tabular-nums; }
+.ambitos { display: flex; gap: 4px; padding: 4px; margin-left: auto; border-radius: 12px; background: rgb(0 0 0 / .35); }
+.ambitos label { position: relative; cursor: pointer; }
+.ambitos input { position: absolute; inset: 0; opacity: 0; cursor: pointer; }
+.ambitos span { display: block; padding: 7px 14px; border-radius: 9px; font-size: .9375rem; }
+.ambitos label:hover span { background: var(--alto); }
+.ambitos :checked + span { background: var(--ambar-fondo); color: var(--ambar); }
+.ambitos :focus-visible + span { outline: 2px solid var(--ambar); outline-offset: 2px; }
+
+.medio { display: grid; gap: 10px; min-height: 0; }
+.medio.con-pantalla { grid-template-columns: minmax(0, 1fr) clamp(84px, 17%, 150px); }
+.gente { list-style: none; padding: 0; display: grid; gap: 10px; min-height: 0; grid-template-columns: repeat(var(--columnas), minmax(0, 1fr)); grid-auto-rows: minmax(0, 1fr); }
+.con-pantalla .gente { grid-template-columns: 1fr; }
+.persona { position: relative; display: grid; place-items: center; min-height: 0; overflow: hidden; border: 1px solid var(--linea); border-radius: var(--radio); background: var(--vidrio); container-type: size; }
+.persona.habla { border: 2px solid var(--verde); }
+.foto { display: grid; place-items: center; width: min(62cqh, 46cqw, 104px); aspect-ratio: 1; margin-bottom: min(14cqh, 20px); border-radius: 50%; color: #17181b; font-weight: 600; font-size: min(28cqh, 21cqw, 46px); line-height: 1; }
+.nombre { position: absolute; left: 7px; bottom: 7px; max-width: calc(100% - 14px); display: flex; align-items: center; gap: 5px; padding: 3px 9px; border-radius: 8px; background: var(--humo); font-size: .875rem; font-weight: 600; line-height: 1.4; }
+.nombre .icono { width: 14px; height: 14px; color: var(--rojo); }
+.mano { position: absolute; top: 7px; right: 7px; display: grid; place-items: center; width: 30px; height: 30px; border-radius: 50%; background: var(--ambar); color: var(--sobre-ambar); }
+.muchas .gente { gap: 6px; }
+.muchas .persona { border-radius: 9px; }
+.muchas .foto { margin: 0; width: min(70cqh, 60cqw); font-size: min(32cqh, 28cqw); }
+.muchas .nombre { display: none; }
+.muchas .mia .nombre { display: flex; left: 3px; bottom: 3px; padding: 0 6px; font-size: .8125rem; }
+.muchas .mano { top: 3px; right: 3px; width: 22px; height: 22px; }
+.muchas .mano .icono { width: 14px; height: 14px; }
+
+.pantalla { position: relative; align-self: center; aspect-ratio: 16 / 10; overflow: hidden; border-radius: var(--radio); border: 1px solid var(--linea); background: #101218; min-height: 0; }
+.pantalla > svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+#tinta { touch-action: none; cursor: crosshair; }
+#tinta path { fill: none; stroke-width: 5; stroke-linecap: round; stroke-linejoin: round; vector-effect: non-scaling-stroke; }
+.tintas { position: absolute; left: 10px; bottom: 10px; display: flex; gap: 2px; padding: 4px; border-radius: 12px; background: var(--humo); }
+.tintas button { display: grid; place-items: center; width: 34px; height: 34px; border: 0; border-radius: 9px; background: none; cursor: pointer; }
+.tintas button:hover { background: var(--encima); }
+.tintas i { width: 16px; height: 16px; border-radius: 50%; }
+.tintas [aria-pressed="true"] i { outline: 2px solid var(--texto); outline-offset: 3px; }
+[hidden] { display: none !important; }
+
+.controles { display: flex; align-items: stretch; gap: 8px; padding: 10px 10px 10px 16px; min-height: 76px; }
+.estado { display: flex; align-items: center; gap: 12px; margin-right: auto; line-height: 1.3; }
+.estado .foto { width: 42px; font-size: 1.125rem; margin: 0; }
+.estado strong { font-weight: 600; display: block; }
+.estado small { color: var(--suave); font-size: .875rem; }
+.estado.mudo strong { color: var(--rojo); }
+.controles button { display: grid; justify-items: center; align-content: center; gap: 3px; flex: 0 1 104px; min-width: 0; padding: 6px 4px; border: 1px solid var(--linea); border-radius: 10px; background: var(--alto); font-size: .875rem; line-height: 1.35; cursor: pointer; }
+.controles button:hover { background: var(--encima); }
+.controles .apagado { background: var(--rojo-fondo); color: var(--rojo); }
+.controles .encendido { background: var(--ambar-fondo); color: var(--ambar); }
+
+/* Lo demás */
+section { margin-top: clamp(88px, 11vw, 152px); }
+section > p, .dos p { max-width: 62ch; }
+h2 + p { margin-top: 16px; color: var(--suave); font-size: 1.125rem; }
+.dos { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); gap: clamp(32px, 5vw, 76px); align-items: center; }
+.consumo { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+.consumo th, .consumo td { padding: 18px 22px; text-align: right; font-weight: 400; }
+.consumo th:first-child { text-align: left; }
+.consumo thead th { color: var(--suave); font-size: .9375rem; }
+.consumo tbody tr { border-top: 1px solid var(--linea); }
+.consumo td { font-size: 1.375rem; font-weight: 600; white-space: nowrap; }
+.nota { margin-top: 14px; color: var(--suave); }
+.captura { display: block; width: 100%; height: auto; border-radius: var(--radio); border: 1px solid var(--linea); box-shadow: 0 24px 60px rgb(0 0 0 / .4); }
+.pasos { margin-top: 30px; padding: 0; list-style: none; counter-reset: paso; display: grid; gap: 22px; }
+.pasos li { counter-increment: paso; display: grid; grid-template-columns: 36px 1fr; gap: 16px; }
+.pasos li::before { content: counter(paso); display: grid; place-items: center; width: 36px; height: 36px; border-radius: 10px; background: var(--ambar-fondo); color: var(--ambar); font-weight: 600; }
+.funciones { margin-top: 40px; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 440px), 1fr)); column-gap: clamp(32px, 5vw, 76px); }
+.funciones div { display: grid; grid-template-columns: minmax(112px, 2fr) 5fr; gap: 20px; padding: 20px 0; border-top: 1px solid var(--linea); }
+.funciones dt { font-weight: 600; }
+.funciones dd { color: var(--suave); }
+.ronda { width: min(100%, 420px); height: auto; display: block; margin-inline: auto; }
+.limites { margin-top: 24px; padding-left: 1.1em; display: grid; gap: 12px; color: var(--suave); }
+.limites strong { color: var(--texto); font-weight: 600; }
+.cierre { padding: clamp(36px, 6vw, 76px) clamp(22px, 6vw, 76px); display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 32px 56px; }
+.cierre .boton { min-height: 60px; padding-inline: 34px; font-size: 1.125rem; }
+.cierre details { grid-column: 1 / -1; border-top: 1px solid var(--linea); padding-top: 22px; }
+summary { cursor: pointer; width: fit-content; font-weight: 600; }
+details p { margin-top: 10px; max-width: 68ch; color: var(--suave); }
+footer { margin-block: 64px 40px; display: flex; flex-wrap: wrap; gap: 10px 28px; color: var(--suave); font-size: .9375rem; }
+footer span { margin-right: auto; }
+
+@media (max-width: 960px) {
+  .titulo nav { display: none; }
+  .sala { grid-template: auto 560px auto / minmax(0, 1fr); height: auto; }
+  .presentacion { grid-row: auto; }
+  .presentacion .boton { margin-top: 0; }
+  .dos, .cierre { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 560px) {
+  .ancho { width: calc(100% - 20px); }
+  .ambitos { margin-left: 0; width: 100%; }
+  .ambitos label { flex: 1 1 auto; }
+  .ambitos span { padding: 9px 6px; text-align: center; }
+  .escena { padding: 10px; }
+  .medio.con-pantalla { grid-template: minmax(0, 1fr) 84px / minmax(0, 1fr); }
+  .con-pantalla .gente { grid-template: 1fr / repeat(4, minmax(0, 1fr)); }
+  .con-pantalla .nombre { display: none; }
+  .controles { flex-wrap: wrap; gap: 6px; padding: 10px; }
+  .estado { width: 100%; }
+  .controles button { flex: 1; min-height: 56px; padding-inline: 1px; }
+  .controles button { font-size: .75rem; }
+  .consumo th, .consumo td { padding: 14px 10px; }
+  .consumo td { font-size: 1.125rem; }
+  .funciones div { grid-template-columns: 1fr; gap: 4px; }
+  .cierre .boton { width: 100%; }
+}
+</style>
+</head>
+<body>
+<svg class="oculto" aria-hidden="true">
+<symbol id="i-mic" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="8.5" y="2" width="7" height="12.5" rx="3.5" fill="currentColor" stroke="none"/><path d="M4.8 11.5c.5 4 3.3 6.5 7.2 6.5s6.700-2.500 7.200-6.500M12 18v3.500"/></g></symbol>
+<symbol id="i-mic-off" viewBox="0 0 24 24"><mask id="corte" maskUnits="userSpaceOnUse" x="0" y="0" width="24" height="24"><rect width="24" height="24" fill="#fff"/><path d="M4 3.5 20 20.5" fill="none" stroke="#000" stroke-width="5.5" stroke-linecap="round"/></mask><g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" mask="url(#corte)"><rect x="8.5" y="2" width="7" height="12.5" rx="3.5" fill="currentColor" stroke="none"/><path d="M4.8 11.5c.5 4 3.3 6.5 7.2 6.5s6.700-2.500 7.200-6.500M12 18v3.500"/></g><g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 3.5 20 20.5"/></g></symbol>
+<symbol id="i-sound" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2.500 9.700c0-.7.5-1.200 1.200-1.200H7l4.300-4.100c.8-.7 1.700-.4 1.700.7v13.800c0 1.100-.9 1.400-1.700.7L7 15.500H3.700c-.7 0-1.200-.5-1.200-1.200z" fill="currentColor" stroke="none"/><path d="M16.500 9c1.500 1.700 1.500 4.300 0 6M19.300 5.800c3.300 3.500 3.300 8.900 0 12.400"/></g></symbol>
+<symbol id="i-sound-off" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2.500 9.700c0-.7.5-1.200 1.200-1.200H7l4.300-4.100c.8-.7 1.700-.4 1.700.7v13.800c0 1.100-.9 1.400-1.700.7L7 15.500H3.700c-.7 0-1.200-.5-1.200-1.200z" fill="currentColor" stroke="none"/><path d="M17 9.500l5 5M22 9.500l-5 5"/></g></symbol>
+<symbol id="i-screen" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2.500" y="3.500" width="19" height="13" rx="3"/><path d="M7.500 20.800c2.900-.9 6.100-.9 9 0"/></g></symbol>
+<symbol id="i-hand" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7.700 14V6.300M11 11V3.700M14.300 11V4.700M17.600 12.500V7.500M17.600 11.500v3.700c0 3.500-2.300 5.800-5.500 5.800-2.700 0-4.300-1.200-5.500-3.300l-2.800-4.900"/></g></symbol>
+<symbol id="i-board" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8.800 16.500l-2 4.300M15.200 16.500l2 4.300M7 11.700c1.300-3.600 2.900-3.800 4-1.500 1 2.200 3 2 6-1.700"/><rect x="3" y="3.500" width="18" height="13" rx="2"/></g></symbol>
+<symbol id="i-trash" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6.500h16M9.500 6.500V3.700h5v2.800M6 6.500l1 14h10l1-14M10 10.700v5.600M14 10.700v5.600"/></g></symbol>
+<symbol id="i-download" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v11.500M6.800 9.800l5.200 5.200 5.200-5.200M3.500 17.500c.4 2 1.600 3 3.500 3h10c1.900 0 3.100-1 3.500-3"/></g></symbol>
+<symbol id="i-done" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12.800l4.900 5L20 6.500"/></g></symbol>
+<filter id="lente" x="0" y="0" width="100%" height="100%" color-interpolation-filters="sRGB">
+<feGaussianBlur in="SourceGraphic" stdDeviation="5" result="borroso"/>
+<feImage id="mapa" x="0" y="0" result="mapa" preserveAspectRatio="none"/>
+<feDisplacementMap in="borroso" in2="mapa" scale="56" xChannelSelector="R" yChannelSelector="G"/>
+</filter>
+</svg>
+
+<header class="titulo vidrio ancho">
+  <a class="marca" href="#inicio"><img src="logo.svg" alt="" width="32" height="32">Parlanda</a>
+  <nav aria-label="Secciones">
+    <a href="#consumo">Consumo</a>
+    <a href="#empezar">Cómo empezar</a>
+    <a href="#funciones">Funciones</a>
+    <a href="#privacidad">Privacidad</a>
+  </nav>
+  <a class="boton" href="https://github.com/AmatoJoaquin/Parlanda/releases/latest/download/Parlanda.exe">Descargar</a>
+</header>
+
+<main id="inicio">
+<div class="sala ancho">
+  <div class="presentacion vidrio">
+    <h1>Una sala para jugar, dar clase o hablar.</h1>
+    <p class="bajada">Voz, chat, cámara y pantalla a 60 FPS. Sin cuentas y sin servidor propio.</p>
+    <a class="boton" href="https://github.com/AmatoJoaquin/Parlanda/releases/latest/download/Parlanda.exe"><svg class="icono" aria-hidden="true"><use href="#i-download"/></svg>Descargar para Windows</a>
+    <p class="chico">Gratis, 20 MB. Windows 10 y 11 de 64 bits. No hace falta instalarla.</p>
+    <p class="chico" id="otro" hidden>Parlanda funciona en Windows. Abre esta página en tu PC para descargarla.</p>
+    <p class="chico">Esta sala es una demostración con gente inventada. Cambia el ámbito y toca los botones: se comporta como la app.</p>
+  </div>
+
+  <div class="escena vidrio" role="group" aria-label="Demostración de una sala">
+    <div class="cabeza">
+      <div><strong id="sala">Los de siempre</strong><br><span class="cuantos" id="cuantos">6 de 10 en la sala</span></div>
+      <div class="ambitos" role="radiogroup" aria-label="Ámbito de la sala">
+        <label><input type="radio" name="ambito" value="gaming" checked><span>Gaming</span></label>
+        <label><input type="radio" name="ambito" value="educacion"><span>Educación</span></label>
+        <label><input type="radio" name="ambito" value="llamadas"><span>Llamadas</span></label>
+      </div>
+    </div>
+    <div class="medio" id="medio">
+      <div class="pantalla" id="pantalla" hidden>
+        <svg id="imagen" viewBox="0 0 960 600" role="img"></svg>
+        <svg id="tinta" viewBox="0 0 960 600" role="img" aria-label="Pizarra: dibuja con el mouse o el dedo" hidden></svg>
+        <div class="tintas" id="tintas" role="group" aria-label="Pizarra" hidden></div>
+      </div>
+      <ul class="gente" id="gente" aria-label="Personas en la sala"></ul>
+    </div>
+  </div>
+
+  <div class="controles vidrio" id="controles" role="group" aria-label="Controles de la demostración">
+    <div class="estado" id="estado"><span class="foto" id="yo" aria-hidden="true">T</span><div role="status"><strong id="oyen"></strong><small id="oigo"></small></div></div>
+  </div>
+</div>
+
+<section id="consumo" class="ancho dos">
+  <div>
+    <h2>Casi no se nota mientras juegas</h2>
+    <p>La tarjeta de video comprime lo que compartes, y la ventana solo se vuelve a dibujar cuando algo cambia. Sin animaciones y sin un navegador adentro.</p>
+  </div>
+  <div>
+    <div class="vidrio">
+      <table class="consumo">
+        <caption class="oculto">Consumo de Parlanda según lo que haces</caption>
+        <thead><tr><th scope="col">En la sala</th><th scope="col">Procesador</th><th scope="col">Memoria</th></tr></thead>
+        <tbody>
+          <tr><th scope="row">Conectado, sin video</th><td>0,14 %</td><td>77 MB</td></tr>
+          <tr><th scope="row">Mirar una pantalla 1080p</th><td>1,5 %</td><td>129 MB</td></tr>
+          <tr><th scope="row">Transmitir una pantalla 1080p</th><td>2,1 %</td><td>169 MB</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="nota chico">Medido en un solo PC con Windows 11, antes de publicar la versión 0.10. En el tuyo puede variar.</p>
+  </div>
+</section>
+
+<section id="empezar" class="ancho dos">
+  <div>
+    <h2>Se entra con un código</h2>
+    <ol class="pasos">
+      <li><p>Abre <strong>Parlanda.exe</strong> con doble clic y escribe tu nombre.</p></li>
+      <li><p>Crea una sala, o un grupo permanente si se juntan seguido.</p></li>
+      <li><p>Pásales el código de 10 caracteres. Lo pegan y ya están adentro.</p></li>
+    </ol>
+  </div>
+  <img class="captura" src="inicio.webp" width="1100" height="760" loading="lazy" alt="Inicio de Parlanda: a la izquierda los grupos guardados, y a la derecha quién está conectado, el botón Entrar y los subgrupos.">
+</section>
+
+<section id="funciones" class="ancho">
+  <h2>Lo que puedes hacer en una sala</h2>
+  <dl class="funciones">
+    <div><dt>Pantalla</dt><dd>Comparte un monitor o una sola ventana, con su sonido, a 60 FPS.</dd></div>
+    <div><dt>Cámara</dt><dd>Las cámaras van en tarjetas al centro. Si alguien comparte pantalla, pasan al costado.</dd></div>
+    <div><dt>Grupos</dt><dd>Quedan guardados, muestran quién está conectado y se dividen en subgrupos para separar a la gente.</dd></div>
+    <div><dt>Clases</dt><dd>Hasta 50 personas, pizarra sobre la pantalla compartida y mano levantada por orden.</dd></div>
+    <div><dt>Hablar en privado</dt><dd>Con una persona de la sala, por voz o por chat, sin salir de ella.</dd></div>
+    <div><dt>Chat</dt><dd>Vive solo en la memoria: se borra para todos cuando termina la sala.</dd></div>
+  </dl>
+</section>
+
+<section id="privacidad" class="ancho dos">
+  <svg class="ronda" viewBox="0 0 400 400" role="img" aria-label="Cinco personas unidas entre sí por líneas directas, sin nada en el medio.">
+    <g stroke="#f2b24c" stroke-opacity=".55" stroke-width="2"><path d="M200 52 341 154 287 320 113 320 59 154zM200 52 287 320 59 154 341 154 113 320z" fill="none"/></g>
+    <g font-family="Segoe UI, system-ui, sans-serif" font-size="30" font-weight="600" text-anchor="middle" fill="#17181b">
+      <circle cx="200" cy="52" r="38" fill="#bee9c6"/><text x="200" y="63">A</text>
+      <circle cx="341" cy="154" r="38" fill="#e9bee6"/><text x="341" y="165">B</text>
+      <circle cx="287" cy="320" r="38" fill="#bedde9"/><text x="287" y="331">C</text>
+      <circle cx="113" cy="320" r="38" fill="#e9dcbe"/><text x="113" y="331">D</text>
+      <circle cx="59" cy="154" r="38" fill="#c3bee9"/><text x="59" y="165">E</text>
+    </g>
+  </svg>
+  <div>
+    <h2>De tu PC al de ellos</h2>
+    <p>Los participantes se conectan entre sí, con cifrado de extremo a extremo. El código de la sala es la llave: quien lo tiene puede entrar.</p>
+    <ul class="limites">
+      <li><strong>Si no se puede conectar directo,</strong> los datos pasan cifrados por los servidores públicos de <a href="https://www.iroh.computer/">iroh</a>, que tampoco pueden leerlos.</li>
+      <li><strong>Quienes comparten una sala</strong> pueden ver la dirección IP de los demás.</li>
+      <li><strong>No tuvo una auditoría de seguridad independiente.</strong> No la uses donde una falla sea grave.</li>
+    </ul>
+  </div>
+</section>
+
+<section class="ancho">
+  <div class="cierre vidrio">
+    <div>
+      <h2>Abre una sala hoy</h2>
+      <p>Un solo archivo, gratis y con el código a la vista.</p>
+    </div>
+    <a class="boton" href="https://github.com/AmatoJoaquin/Parlanda/releases/latest/download/Parlanda.exe"><svg class="icono" aria-hidden="true"><use href="#i-download"/></svg>Descargar para Windows</a>
+    <details>
+      <summary>Si Windows muestra un aviso azul</summary>
+      <p>La primera vez puede aparecer "Windows protegió su PC", porque la app no tiene un certificado comercial. Se abre con "Más información" y después "Ejecutar de todas formas".</p>
+    </details>
+  </div>
+</section>
+</main>
+
+<footer class="ancho">
+  <span>Parlanda, software libre con licencia GPL-3.0</span>
+  <a href="https://github.com/AmatoJoaquin/Parlanda">Código en GitHub</a>
+  <a href="https://github.com/AmatoJoaquin/Parlanda/releases/latest">Novedades</a>
+  <a href="https://github.com/AmatoJoaquin/Parlanda/blob/main/LICENCIAS.txt">Licencias</a>
+</footer>
+
+<script>
+const $ = id => document.getElementById(id);
+const SALAS = {
+  gaming: { sala: 'Los de siempre', tope: 10, columnas: 3, habla: 'Beto', gente: ['Ana', 'Beto', 'Caro', 'Dani', 'Fede'],
+    titulo: 'Un juego compartido', imagen: `
+      <defs><linearGradient id="cielo" x2="0" y2="1"><stop stop-color="#20264f"/><stop offset=".6" stop-color="#b4566a"/><stop offset="1" stop-color="#f2b24c"/></linearGradient></defs>
+      <path fill="url(#cielo)" d="M0 0h960v600H0z"/><circle cx="640" cy="330" r="74" fill="#ffe2a6"/>
+      <path fill="#57355f" d="M0 400 150 250l110 110 130-170 190 220 120-110 260 170v130H0z"/>
+      <path fill="#2f2447" d="M0 470 210 380l170 80 210-90 200 90 170-50v190H0z"/>
+      <path fill="#15132a" d="M0 540h250l40-34h150l40 34h220l34-28h226v88H0z"/>
+      <path fill="#f2b24c" d="M352 452h26v20h14v34h-54v-34h14z"/>
+      <g fill="#0e0f14" fill-opacity=".72"><rect x="700" y="24" width="236" height="52" rx="12"/></g>
+      <rect x="716" y="44" width="140" height="12" rx="6" fill="#4a2628"/><rect x="716" y="44" width="96" height="12" rx="6" fill="#f47c78"/>
+      <text x="872" y="57" fill="#ecedee" font-size="20" font-weight="600">x 12</text>` },
+  educacion: { sala: 'Álgebra I', tope: 50, columnas: 10, habla: 'Profe', gente: ['Profe', ...('Abril Agustín Alma Bautista Bruno Camila Carla Catalina Delfina Diego Elena Emilia Ema Facundo Felipe Franco Gabi Guada Helena Hugo Ignacio Inés Irina Jazmín Joel Julia Kevin Lara Lautaro Lola Lucas Malena Mateo Mía Nico Noelia Olivia Pablo Pilar Ramiro Renata Santi Sofía Tomás Uma Valen Vera Zoe').split(' ')],
+    titulo: 'Una diapositiva con una parábola', imagen: `
+      <path fill="#f4f5f7" d="M0 0h960v600H0z"/>
+      <g fill="#1c2230" font-weight="600"><text x="70" y="130" font-size="44">Función cuadrática</text><text x="70" y="205" font-size="34" fill="#35507f">y = x² − 4x + 3</text></g>
+      <g fill="#444c5c" font-size="25"><text x="70" y="290">Raíces: x = 1 y x = 3</text><text x="70" y="336">Vértice: (2, −1)</text></g>
+      <path stroke="#c9cedb" d="M520 130v400M590 130v400M730 130v400M800 130v400M870 130v400M480 180h430M480 250h430M480 320h430M480 460h430"/>
+      <path stroke="#1c2230" stroke-width="3" d="M660 110v430M470 390h450"/>
+      <path fill="none" stroke="#2f6fde" stroke-width="6" d="M639 90Q800 830 961 90"/><circle cx="730" cy="390" r="8" fill="#d8443f"/><circle cx="870" cy="390" r="8" fill="#d8443f"/>` },
+  llamadas: { sala: 'Familia', tope: 5, columnas: 2, habla: 'Abuela', gente: ['Abuela', 'Inés', 'Hugo'],
+    titulo: 'Una lista para un viaje', imagen: `
+      <path fill="#f6f4ee" d="M0 0h960v600H0z"/><path fill="#2c8f7b" d="M0 0h960v130H0z"/>
+      <text x="70" y="84" font-size="44" font-weight="600" fill="#fff">Viaje a la costa</text>
+      <g font-size="30" fill="#23302d"><text x="130" y="216">Reservar la casa</text><text x="130" y="296">Revisar el auto</text><text x="130" y="376">Comprar protector solar</text><text x="130" y="456">Avisarle a la tía</text></g>
+      <g fill="none" stroke="#2c8f7b" stroke-width="4"><rect x="70" y="188" width="36" height="36" rx="8"/><rect x="70" y="268" width="36" height="36" rx="8"/><rect x="70" y="348" width="36" height="36" rx="8"/><rect x="70" y="428" width="36" height="36" rx="8"/><path d="m78 206 8 9 14-17M78 286l8 9 14-17"/></g>` },
+};
+const TINTAS = [['Rojo', '#f05a55'], ['Ámbar', '#f2b24c'], ['Verde', '#3fb873'], ['Azul', '#4a90e8'], ['Negro', '#17181b']];
+const hoy = { ambito: 'gaming', mic: true, oir: true, pantalla: false, mano: false, pizarra: false, tinta: 0 };
+const dibujo = nombre => `<svg class="icono" aria-hidden="true"><use href="#i-${nombre}"/></svg>`;
+const tono = texto => [...texto].reduce((n, c) => (n * 31 + c.codePointAt(0)) % 360, 7) * 47 % 360;
+
+const CONTROLES = {
+  mic: () => hoy.mic ? ['mic', 'Micrófono', ''] : ['mic-off', 'Silenciado', 'apagado'],
+  oir: () => hoy.oir ? ['sound', 'Oír', ''] : ['sound-off', 'No oyes', 'apagado'],
+  pantalla: () => ['screen', hoy.pantalla ? 'Detener' : 'Compartir', hoy.pantalla ? 'apagado' : ''],
+  mano: () => hoy.ambito === 'educacion' && ['hand', hoy.mano ? 'Bajar' : 'Levantar', hoy.mano ? 'encendido' : ''],
+  pizarra: () => hoy.ambito === 'educacion' && ['board', 'Pizarra', hoy.pizarra ? 'encendido' : ''],
+};
+for (const clave in CONTROLES) {
+  const boton = $('controles').appendChild(document.createElement('button'));
+  boton.type = 'button';
+  boton.onclick = () => {
+    hoy[clave] = !hoy[clave];
+    // Como en la app: la pizarra va sobre lo que se comparte, y se cierra con ello.
+    if (clave === 'pizarra' && hoy.pizarra) hoy.pantalla = true;
+    if (clave === 'pantalla' && !hoy.pantalla) hoy.pizarra = false;
+    mostrar();
+  };
+  CONTROLES[clave].boton = boton;
+}
+
+function mostrar() {
+  const s = SALAS[hoy.ambito], clase = hoy.ambito === 'educacion';
+  document.documentElement.dataset.ambito = hoy.ambito;
+  $('sala').textContent = s.sala;
+  $('cuantos').textContent = `${s.gente.length + 1} de ${s.tope} en la sala`;
+  for (const clave in CONTROLES) {
+    const { boton } = CONTROLES[clave], como = CONTROLES[clave]();
+    boton.hidden = !como;
+    if (como) { boton.className = como[2]; boton.innerHTML = dibujo(como[0]) + `<span>${como[1]}</span>`; }
+  }
+  const otros = s.gente.length;
+  $('estado').classList.toggle('mudo', !hoy.mic);
+  $('oyen').textContent = hoy.mic ? `Te oyen ${otros} personas` : 'Nadie te oye';
+  $('oigo').textContent = hoy.oir ? `Habla ${s.habla}` : 'No oyes a los demás';
+  $('yo').style.background = `hsl(${tono('Tú')} 50% 83%)`;
+  const ver = hoy.pantalla, medio = $('medio');
+  medio.className = 'medio' + (ver ? ' con-pantalla' : clase ? ' muchas' : '');
+  const angosto = matchMedia('(max-width: 560px)').matches;
+  medio.style.setProperty('--columnas', clase && angosto ? 6 : angosto ? 2 : s.columnas);
+  $('pantalla').hidden = !ver;
+  if (ver) { $('imagen').innerHTML = s.imagen; $('imagen').setAttribute('aria-label', s.titulo); }
+  $('tinta').toggleAttribute('hidden', !hoy.pizarra);
+  $('tintas').hidden = !hoy.pizarra;
+  const todos = ['Tú', ...s.gente].slice(0, ver ? 4 : undefined);
+  $('gente').innerHTML = todos.map(nombre => {
+    const yo = nombre === 'Tú', callado = yo ? !hoy.mic : clase && nombre !== 'Profe';
+    const habla = nombre === s.habla && hoy.oir;
+    return `<li class="persona${yo ? ' mia' : ''}${habla ? ' habla' : ''}"><span class="foto" aria-hidden="true" style="background:hsl(${tono(nombre)} 50% 83%)">${nombre[0]}</span>`
+      + `<span class="nombre">${callado ? dibujo('mic-off') : ''}${nombre}</span>${yo && hoy.mano && clase ? `<span class="mano">${dibujo('hand')}</span>` : ''}</li>`;
+  }).join('');
+}
+
+document.querySelectorAll('[name=ambito]').forEach(radio => radio.onchange = () => {
+  Object.assign(hoy, { ambito: radio.value, mano: false, pizarra: false });
+  $('tinta').replaceChildren();
+  mostrar();
+});
+
+$('tintas').innerHTML = TINTAS.map(([nombre, color], i) => `<button type="button" aria-label="${nombre}" aria-pressed="${!i}"><i style="background:${color}"></i></button>`).join('')
+  + `<button type="button" aria-label="Borrar todo">${dibujo('trash')}</button>`;
+[...$('tintas').children].forEach((boton, i, todos) => boton.onclick = () => {
+  if (i === TINTAS.length) return $('tinta').replaceChildren();
+  hoy.tinta = i;
+  todos.slice(0, -1).forEach((otro, j) => otro.setAttribute('aria-pressed', i === j));
+});
+let trazo;
+const punto = e => { const r = $('tinta').getBoundingClientRect(); return `${((e.clientX - r.left) / r.width * 960).toFixed(1)} ${((e.clientY - r.top) / r.height * 600).toFixed(1)}`; };
+$('tinta').onpointerdown = e => {
+  $('tinta').setPointerCapture(e.pointerId);
+  trazo = $('tinta').appendChild(document.createElementNS('http://www.w3.org/2000/svg', 'path'));
+  trazo.setAttribute('stroke', TINTAS[hoy.tinta][1]);
+  trazo.setAttribute('d', `M${punto(e)}l.1 0`);
+};
+$('tinta').onpointermove = e => trazo?.setAttribute('d', `${trazo.getAttribute('d')}L${punto(e)}`);
+$('tinta').onpointerup = $('tinta').onpointercancel = () => trazo = null;
+
+matchMedia('(max-width: 560px)').onchange = mostrar;
+mostrar();
+$('otro').hidden = /Windows/.test(navigator.userAgent);
+
+// Vidrio que dobla lo que pasa por detrás, en los bordes de la barra. Solo lo saben hacer los
+// navegadores basados en Chromium; en los demás queda el desenfoque.
+if (navigator.userAgentData?.brands.some(b => b.brand === 'Chromium')) {
+  const barra = document.querySelector('.titulo'), BORDE = 18, RADIO = 20;
+  new ResizeObserver(() => {
+    const w = barra.offsetWidth, h = barra.offsetHeight, lienzo = Object.assign(document.createElement('canvas'), { width: w, height: h });
+    const pincel = lienzo.getContext('2d'), mapa = pincel.createImageData(w, h);
+    for (let y = 0, i = 0; y < h; y++) for (let x = 0; x < w; x++, i += 4) {
+      // Distancia al borde del rectángulo redondeado, y hacia dónde queda.
+      const px = x + .5 - w / 2, py = y + .5 - h / 2;
+      const qx = Math.abs(px) - w / 2 + RADIO, qy = Math.abs(py) - h / 2 + RADIO;
+      const mx = Math.max(qx, 0), my = Math.max(qy, 0), largo = Math.hypot(mx, my);
+      const adentro = RADIO - largo - Math.min(Math.max(qx, qy), 0);
+      const fuerza = Math.max(0, 1 - adentro / BORDE) ** 2;
+      const [nx, ny] = largo ? [mx / largo, my / largo] : qx > qy ? [1, 0] : [0, 1];
+      mapa.data.set([128 - Math.sign(px) * nx * fuerza * 127, 128 - Math.sign(py) * ny * fuerza * 127, 128, 255], i);
+    }
+    pincel.putImageData(mapa, 0, 0);
+    $('mapa').setAttribute('href', lienzo.toDataURL());
+    $('mapa').setAttribute('width', w);
+    $('mapa').setAttribute('height', h);
+    barra.style.backdropFilter = 'url(#lente) saturate(1.5) brightness(.8)';
+  }).observe(barra);
+}
+</script>
+</body>
+</html>

@@ -9,7 +9,9 @@ Sin cuentas y sin servidor propio.
 
 <a href="https://github.com/AmatoJoaquin/Parlanda/releases/latest/download/Parlanda.exe"><img src="assets/readme/descargar.svg" width="300" alt="Descargar Parlanda para Windows"></a>
 
-<sub>Gratis · Windows 10 y 11 de 64 bits · No hace falta instalarla · <a href="https://github.com/AmatoJoaquin/Parlanda/releases/latest">Ver novedades</a></sub>
+<sub>Gratis · Windows 10 y 11 de 64 bits · No hace falta instalarla</sub>
+
+<a href="https://amatojoaquin.github.io/Parlanda/"><b>Conócela y pruébala en la web</b></a> · <a href="https://github.com/AmatoJoaquin/Parlanda/releases/latest">Ver novedades</a>
 
 <br>
 
