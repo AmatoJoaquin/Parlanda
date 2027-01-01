@@ -11,7 +11,7 @@ Sin cuentas y sin servidor propio.
 
 <sub>Gratis · Windows 10 y 11 de 64 bits · No hace falta instalarla</sub>
 
-<a href="https://amatojoaquin.github.io/Parlanda/"><b>Conócela y pruébala en la web</b></a> · <a href="https://github.com/AmatoJoaquin/Parlanda/releases/latest">Ver novedades</a>
+<a href="https://parlanda.com.ar/"><b>Conócela y pruébala en la web</b></a> · <a href="https://github.com/AmatoJoaquin/Parlanda/releases/latest">Ver novedades</a>
 
 <br>
 
