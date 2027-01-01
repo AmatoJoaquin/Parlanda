@@ -76,8 +76,10 @@ def font():
     build = FontBuilder(UNITS, isTTF=True)
     build.setupGlyphOrder([".notdef", *ICONS])
     build.setupCharacterMap({FIRST + i: name for i, name in enumerate(ICONS)})
-    build.setupGlyf({".notdef": TTGlyphPen(None).glyph()} | {name: glyph(name) for name in ICONS})
-    build.setupHorizontalMetrics({name: (UNITS, 0) for name in [".notdef", *ICONS]})
+    glyphs = {".notdef": TTGlyphPen(None).glyph()} | {name: glyph(name) for name in ICONS}
+    build.setupGlyf(glyphs)
+    # El segundo número es dónde empieza el dibujo: con 0, se corre hasta el borde izquierdo.
+    build.setupHorizontalMetrics({name: (UNITS, getattr(drawn, "xMin", 0)) for name, drawn in glyphs.items()})
     build.setupHorizontalHeader(ascent=UNITS, descent=0)
     build.setupNameTable({"familyName": "Parlanda Iconos", "styleName": "Regular"})
     build.setupOS2(sTypoAscender=UNITS, sTypoDescender=0, usWinAscent=UNITS, usWinDescent=0)

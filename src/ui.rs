@@ -3152,6 +3152,28 @@ mod tests {
         nodes.iter().filter_map(|(_, n)| Some((n.label()?.to_owned(), place(n.bounds()?)))).collect()
     }
 
+    /// Estos tres dibujos son simétricos: lo pintado tiene que quedar en el medio del botón.
+    #[test]
+    fn icons_are_centered_in_their_buttons() {
+        for zoom in [1.0, 1.25, 1.5, 2.0] {
+            let ctx = egui::Context::default();
+            style(&ctx);
+            ctx.set_pixels_per_point(zoom);
+            for (glyph, size) in [icon::REMOVE, icon::MAXIMIZE, icon::MINIMIZE].into_iter().flat_map(|g| [(g, 24.0), (g, 32.0), (g, 40.0)]) {
+                let mut button = egui::Rect::NOTHING;
+                let mut frame = || ctx.run_ui(Default::default(), |ui| button = icon_button(ui, glyph, "x", "x", size).rect);
+                frame();
+                let output = frame();
+                let ink = output.shapes.iter().find_map(|s| match &s.shape {
+                    egui::Shape::Text(text) => Some(text.galley.mesh_bounds.translate(text.pos.to_vec2())),
+                    _ => None,
+                });
+                let off = ink.expect("sin ícono").center() - button.center();
+                assert!(off.abs().max_elem() * zoom <= 1.0, "{glyph:?} de {size} a {zoom}: corrido {off:?}");
+            }
+        }
+    }
+
     #[test]
     fn right_click_pastes() {
         let ctx = egui::Context::default();
