@@ -32,6 +32,7 @@ use crate::{
     gpu::{Converter, Gpu, Mark, SharedId, Size, texture_size},
     group::Scope,
     net::{self, MAX_MEMBERS, Room},
+    quality::{MIN_BITRATE, Quality},
 };
 
 pub const MAX_STREAMS: usize = 5;
@@ -40,13 +41,15 @@ const TICK: Duration = Duration::from_nanos(1_000_000_000 / FPS as u64);
 const SLOW: i64 = 80 * MS;
 /// ...y con el que se dejan de enviar cuadros hasta que se ponga al día.
 const LATE: i64 = 250 * MS;
+/// Lo mismo por un relay: ahí la cola no tiene límite y la voz espera en ella.
+const LATE_INDIRECT: i64 = 50 * MS;
 /// Milisegundos en las unidades de `now()`.
 const MS: i64 = 10_000;
 /// Ancho y alto máximos de H.264 en la mayoría de las GPU.
 const MAX_SIDE: u32 = 4096;
-const MIN_BITRATE: u32 = 800_000;
-/// En una clase el video sale hacia muchos a la vez: lo que se sube entre todos, y lo mínimo a cada uno.
-const CLASS_UPLOAD: u32 = 40_000_000;
+/// El video sale hacia cada uno por separado: lo que se sube, como mucho, entre todos.
+const UPLOAD: u32 = 40_000_000;
+/// Lo mínimo a cada uno en una clase.
 const CLASS_MIN: u32 = 400_000;
 /// Cada cuánto, como mucho, se manda un cuadro completo si miran muchos.
 const KEY_PAUSE: Duration = Duration::from_secs(2);
@@ -101,36 +104,57 @@ struct Watched {
 
 struct Viewer {
     queue: mpsc::UnboundedSender<Bytes>,
-    /// Hora de cada cuadro enviado que todavía no confirmó. Es la única forma de ver el retraso
-    /// que se acumula en la red y no en este equipo.
-    pending: Arc<Mutex<VecDeque<i64>>>,
-    /// Lo que tarda una confirmación cuando la conexión está libre.
-    usual: i64,
+    flight: Arc<Mutex<Flight>>,
     /// Solo se puede empezar, o retomar tras un salto, desde un cuadro completo.
     waiting_key: bool,
 }
 
+/// Lo enviado a quien mira. Es la única forma de ver el retraso que se acumula en la red y no en
+/// este equipo.
+struct Flight {
+    /// Hora de cada cuadro que todavía no confirmó.
+    pending: VecDeque<i64>,
+    /// Lo que tarda una confirmación cuando la conexión está libre.
+    usual: i64,
+    /// La conexión pasa por un relay.
+    indirect: bool,
+}
+
+impl Flight {
+    /// `rtt`: la ida y vuelta medida antes de mandar video. Sin esa referencia, en una conexión muy
+    /// lenta se juntarían segundos de video antes de la primera confirmación.
+    fn new(rtt: Duration, indirect: bool) -> Self {
+        Self { pending: VecDeque::new(), usual: rtt.as_nanos() as i64 / 100, indirect }
+    }
+
+    /// Lo normal se aprende de lo que tardó cada cuadro en confirmarse, y no de cuánto lleva esperando
+    /// el que sigue: con alguien lejos eso daba de menos, y su conexión parecía lenta siempre.
+    fn confirm(&mut self, count: usize, now: i64) {
+        for sent in self.pending.drain(..count.min(self.pending.len())) {
+            // Sube de a poco por si cambió el camino: si no, uno más largo parecería lento siempre.
+            self.usual = (now - sent).min(self.usual + MS / 30);
+        }
+    }
+}
+
 impl Viewer {
     fn send(&mut self, frame: &Bytes, packet: &Packet, now: i64) -> Delivery {
-        let mut pending = self.pending.lock().unwrap();
+        let mut flight = self.flight.lock().unwrap();
+        let Flight { pending, usual, indirect } = &mut *flight;
         let late = pending.front().map_or(0, |oldest| now - oldest);
         if self.waiting_key && !packet.key {
             // Hasta que no se ponga al día, un cuadro completo solo empeora las cosas.
             let ready = pending.len() <= 1;
             return Delivery { slow: !ready, wants_key: ready };
         }
-        if late > self.usual + LATE {
+        if late > *usual + if *indirect { LATE_INDIRECT } else { LATE } {
             self.waiting_key = true;
             return Delivery { slow: true, wants_key: false };
-        }
-        if late > 0 {
-            // Sube de a poco por si cambió el camino: si no, uno más largo parecería lento siempre.
-            self.usual = late.min(self.usual + MS / 30);
         }
         self.waiting_key = false;
         pending.push_back(packet.time);
         let _ = self.queue.send(frame.clone());
-        Delivery { slow: late > self.usual + SLOW, wants_key: false }
+        Delivery { slow: late > *usual + SLOW, wants_key: false }
     }
 }
 
@@ -154,8 +178,11 @@ impl Video {
         // Las versiones anteriores a la 0.9 conocen una sola transmisión y no esperan este byte.
         let which = net::tells_streams(&conn).then_some([self.extra as u8]);
         let (queue, mut frames) = mpsc::unbounded_channel::<Bytes>();
-        let pending = Arc::new(Mutex::new(VecDeque::new()));
-        let confirmed = pending.clone();
+        let (watched, mut checked) = (conn.clone(), Instant::now());
+        let path = move || watched.paths().iter().find(|path| path.is_selected()).map(|path| (path.rtt(), path.is_relay()));
+        let (rtt, indirect) = path().unwrap_or((Duration::from_millis(100), false));
+        let flight = Arc::new(Mutex::new(Flight::new(rtt, indirect)));
+        let confirmed = flight.clone();
         tokio::spawn(async move {
             let Ok((mut stream, mut answers)) = conn.open_bi().await else { return };
             // El chat y los avisos pasan antes; la voz ya va por delante de cualquier flujo.
@@ -176,15 +203,19 @@ impl Video {
             let confirm = async {
                 let mut bytes = [0; 64];
                 while let Ok(Some(count)) = answers.read(&mut bytes).await {
-                    let mut pending = confirmed.lock().unwrap();
-                    let count = count.min(pending.len());
-                    pending.drain(..count);
+                    // Puede empezar por un relay y pasar a directa, o al revés.
+                    let path = if checked.elapsed() > Duration::from_secs(1) { path() } else { None };
+                    let mut flight = confirmed.lock().unwrap();
+                    flight.confirm(count, now());
+                    if let Some((_, indirect)) = path {
+                        (flight.indirect, checked) = (indirect, Instant::now());
+                    }
                 }
             };
             tokio::select! { () = send => {}, () = confirm => {} }
             let _ = stream.finish();
         });
-        let viewer = Viewer { queue, pending, usual: i64::MAX / 2, waiting_key: true };
+        let viewer = Viewer { queue, flight, waiting_key: true };
         self.viewers.lock().unwrap().insert(id, viewer);
     }
 
@@ -194,6 +225,10 @@ impl Video {
 
     pub fn viewers(&self) -> usize {
         self.viewers.lock().unwrap().len()
+    }
+
+    fn indirect(&self) -> bool {
+        self.viewers.lock().unwrap().values().any(|viewer| viewer.flight.lock().unwrap().indirect)
     }
 
     pub fn is_viewer(&self, id: EndpointId) -> bool {
@@ -592,13 +627,14 @@ fn transmit(
     let class = !camera && room.scope() == Scope::Education;
     let target = |viewers| match () {
         _ if camera => camera_bitrate(viewers),
-        _ if class => class_bitrate(full, viewers),
-        _ => bitrate_for(full),
+        _ => screen_bitrate(full, viewers),
     };
     let fit_size = |full, now, bitrate| fit_size(full, now, if class { bitrate * CLASS_DETAIL } else { bitrate });
-    let quality = quality.get_or_insert_with(|| Quality::new(target(room.video_of(extra).viewers())));
-    quality.least = if class { CLASS_MIN } else { MIN_BITRATE };
-    let size = fit_size(full, quality.size, quality.bitrate);
+    let (viewers, indirect) = (room.video_of(extra).viewers(), room.video_of(extra).indirect());
+    let least = if class { CLASS_MIN } else { MIN_BITRATE };
+    let quality = quality.get_or_insert_with(|| Quality::new(target(viewers), least, viewers, indirect));
+    // Al empezar va con poco y sube enseguida: el tamaño es el que corresponde a donde va a llegar.
+    let size = fit_size(full, quality.size, if quality.size.is_some() { quality.bitrate } else { quality.target });
     quality.size = Some(size);
     let (signals_tx, signals) = sync_mpsc::channel();
     let mut encoder = Encoder::new(gpu, size, quality.bitrate, signals_tx)?;
@@ -632,12 +668,15 @@ fn transmit(
                     want_key &= !packet.key;
                     let delivery = video.send(size, &packet);
                     want_key |= delivery.wants_key;
-                    if let Some(bitrate) = quality.adapt(delivery.slow, Instant::now()) {
+                    // Si no mira nadie no hay nada que aprender de la conexión.
+                    if video.viewers() > 0
+                        && let Some(bitrate) = quality.adapt(delivery.slow, Instant::now())
+                    {
                         encoder.set_bitrate(bitrate);
-                        let settled = started.elapsed() > Duration::from_secs(3);
-                        if settled && fit_size(full, quality.size, bitrate) != size {
-                            return Ok(Pause::Resize);
-                        }
+                    }
+                    let settled = started.max(quality.since).elapsed() > Duration::from_secs(3);
+                    if settled && fit_size(full, quality.size, quality.bitrate) != size {
+                        return Ok(Pause::Resize);
                     }
                     if counter.count(packet.data.len()) {
                         room.changed();
@@ -659,21 +698,19 @@ fn transmit(
         if video.viewers() > 0 {
             watched = Instant::now();
         }
-        // Con más gente mirando la cámara, a cada uno le toca menos.
-        if video.viewers() > 0 && quality.aim(target(video.viewers())) {
+        // Con más gente mirando, a cada uno le toca menos.
+        let viewers = video.viewers();
+        if viewers > 0 && quality.aim(target(viewers), viewers, video.indirect(), Instant::now()) {
             encoder.set_bitrate(quality.bitrate);
-            if fit_size(full, quality.size, quality.bitrate) != size {
-                return Ok(Pause::Resize);
-            }
         }
         let alone = watched.elapsed() > Duration::from_secs(2);
         if alone {
             if !screen.is_seen() {
                 return Ok(Pause::Idle);
             }
-            if quality.bitrate != quality.target {
+            if !quality.is_new(target(0)) {
                 // Quien llegue no tiene por qué heredar la calidad del que se fue.
-                *quality = Quality { least: quality.least, ..Quality::new(quality.target) };
+                *quality = Quality::new(target(0), least, 0, false);
                 return Ok(Pause::Resize);
             }
             counter = Counter::new(&screen.meter);
@@ -740,44 +777,6 @@ fn show_own(
     reel.show(gpu, screen, Duration::ZERO)
 }
 
-/// Los FPS no se tocan: si la conexión no da abasto baja la calidad, rápido, y vuelve de a poco.
-// shortcut: hay una sola calidad para todos, así que manda la conexión más lenta; si molesta,
-// habrá que codificar una segunda versión.
-struct Quality {
-    target: u32,
-    /// Con menos que esto ya no se entiende nada.
-    least: u32,
-    bitrate: u32,
-    changed: Instant,
-    /// Tamaño que se está enviando.
-    size: Option<Size>,
-}
-
-impl Quality {
-    fn new(target: u32) -> Self {
-        Self { target, least: MIN_BITRATE, bitrate: target, changed: Instant::now(), size: None }
-    }
-
-    /// Cambia lo máximo que puede usar. `true` si hay que bajar ya; para subir, sube de a poco.
-    fn aim(&mut self, target: u32) -> bool {
-        self.target = target;
-        let lower = self.bitrate > target;
-        self.bitrate = self.bitrate.min(target);
-        lower
-    }
-
-    fn adapt(&mut self, slow: bool, now: Instant) -> Option<u32> {
-        let (factor, wait) = if slow { (0.7, 500) } else { (1.15, 2000) };
-        let bitrate = ((self.bitrate as f32 * factor) as u32).clamp(self.least.min(self.target), self.target);
-        if now.duration_since(self.changed) < Duration::from_millis(wait) || bitrate == self.bitrate {
-            return None;
-        }
-        self.bitrate = bitrate;
-        self.changed = now;
-        Some(bitrate)
-    }
-}
-
 /// El mayor tamaño que se ve bien con `bitrate`: con pocos bits, una imagen más chica y nítida
 /// gana a una grande llena de manchas.
 fn fit_size(full: Size, now: Option<Size>, bitrate: u32) -> Size {
@@ -822,9 +821,9 @@ pub fn bitrate_for(size: Size) -> u32 {
     (size.0 as f32 * size.1 as f32 * FPS as f32 * 0.064).clamp(4e6, 32e6) as u32
 }
 
-/// Lo que usa una pantalla compartida en clase por cada persona que la mira.
-fn class_bitrate(size: Size, viewers: usize) -> u32 {
-    (CLASS_UPLOAD / viewers.max(1) as u32).min(bitrate_for(size))
+/// Lo que usa una pantalla compartida por cada persona que la mira.
+fn screen_bitrate(size: Size, viewers: usize) -> u32 {
+    (UPLOAD / viewers.max(1) as u32).min(bitrate_for(size))
 }
 
 /// Lo que usa la cámara por cada persona que la mira. Entre todas, hasta 10 Mbps: en una sala llena
@@ -991,6 +990,9 @@ mod tests {
         assert_eq!(output_size((1001, 601), None), (1000, 600), "lados pares");
         assert_eq!(bitrate_for((1920, 1080)) / 1_000_000, 7);
         assert_eq!(bitrate_for((3840, 2160)) / 1_000_000, 31);
+        assert_eq!(screen_bitrate((1920, 1080), 1), bitrate_for((1920, 1080)));
+        assert!(screen_bitrate((3840, 2160), 9) * 9 <= UPLOAD);
+        assert_eq!(fit_size((1920, 1080), None, screen_bitrate((1920, 1080), 49) * CLASS_DETAIL), (1920, 1080));
     }
 
     #[test]
@@ -1004,34 +1006,6 @@ mod tests {
         assert_eq!(fit_size(full, Some((1280, 720)), MIN_BITRATE), (960, 540));
         assert_eq!(fit_size((3840, 2160), Some((3840, 2160)), 6_000_000), (2560, 1440));
         assert_eq!(fit_size((800, 400), None, MIN_BITRATE), (800, 400), "lo chico queda igual");
-    }
-
-    #[test]
-    fn quality_drops_fast_and_recovers_slowly() {
-        let mut quality = Quality::new(8_000_000);
-        let at = |ms| quality_start() + Duration::from_millis(ms);
-        fn quality_start() -> Instant {
-            static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
-            *START.get_or_init(Instant::now)
-        }
-        quality.changed = at(0);
-        assert_eq!(quality.adapt(false, at(10_000)), None, "ya está al máximo");
-        assert_eq!(quality.adapt(true, at(10_000)), Some(5_600_000));
-        assert_eq!(quality.adapt(true, at(10_200)), None, "espera a que el cambio haga efecto");
-        assert_eq!(quality.adapt(false, at(11_000)), None);
-        assert!(quality.adapt(false, at(12_100)).unwrap() > 6_000_000);
-        for i in 0..50 {
-            quality.adapt(true, at(20_000 + i * 600));
-        }
-        assert_eq!(quality.bitrate, MIN_BITRATE);
-        // Con muchos mirando toca menos que ese mínimo, y no por eso se cae.
-        for viewers in [13, 49] {
-            let mut quality = Quality::new(camera_bitrate(viewers));
-            quality.adapt(true, at(90_000));
-            assert_eq!(quality.bitrate, camera_bitrate(viewers));
-        }
-        assert_eq!(class_bitrate((1920, 1080), 1), bitrate_for((1920, 1080)));
-        assert_eq!(fit_size((1920, 1080), None, class_bitrate((1920, 1080), 49) * CLASS_DETAIL), (1920, 1080));
     }
 
     /// Un equipo que no puede mostrar video: lo dice, deja de pedirlo y no traba la ventana.
@@ -1137,7 +1111,7 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         const SECONDS: u32 = 10;
-        let bitrate = class_bitrate((1920, 1080), rooms.len() - 1);
+        let bitrate = screen_bitrate((1920, 1080), rooms.len() - 1);
         let (before, busy, started) = (crate::net::tests::sent(&teacher), cpu(), Instant::now());
         let mut turn = tokio::time::interval(TICK);
         let (mut slow, mut keys, mut key) = (0, 0, true);
@@ -1176,11 +1150,27 @@ mod tests {
         assert!(slow == 0 && worst.0 > SECONDS * FPS * 3 / 4, "{worst:?}, {slow}");
     }
 
+    /// Alguien a 150 ms: sus confirmaciones tardan siempre lo mismo, y eso no es atraso.
+    #[test]
+    fn a_far_viewer_is_not_a_slow_one() {
+        let (queue, _sent) = mpsc::unbounded_channel();
+        let flight = Arc::new(Mutex::new(Flight::new(Duration::from_millis(150), false)));
+        let mut viewer = Viewer { queue, flight: flight.clone(), waiting_key: true };
+        for frame in 0..300 {
+            let at = frame * 16 * MS;
+            if frame >= 10 {
+                flight.lock().unwrap().confirm(1, at);
+            }
+            let delivery = viewer.send(&Bytes::new(), &Packet { key: frame == 0, time: at, data: vec![] }, at);
+            assert_eq!(delivery, Delivery::default(), "cuadro {frame}");
+        }
+    }
+
     #[test]
     fn late_viewers_skip_ahead() {
         let (queue, mut sent) = mpsc::unbounded_channel();
-        let pending = Arc::new(Mutex::new(VecDeque::new()));
-        let mut viewer = Viewer { queue, pending: pending.clone(), usual: i64::MAX / 2, waiting_key: true };
+        let flight = Arc::new(Mutex::new(Flight::new(Duration::from_millis(34), false)));
+        let mut viewer = Viewer { queue, flight: flight.clone(), waiting_key: true };
         let mut send = |ms: i64, key| {
             let packet = Packet { key, time: ms * MS, data: vec![] };
             viewer.send(&Bytes::new(), &packet, ms * MS)
@@ -1188,14 +1178,15 @@ mod tests {
         let ok = Delivery::default();
         assert_eq!(send(0, false), Delivery { slow: false, wants_key: true }, "empieza con uno completo");
         assert_eq!(send(16, true), ok);
+        flight.lock().unwrap().confirm(1, 50 * MS);
         assert_eq!(send(50, false), ok, "34 ms es lo normal en esta conexión");
         assert_eq!(send(90, false), ok);
-        assert_eq!(send(140, false), Delivery { slow: true, wants_key: false }, "se atrasa");
-        assert_eq!(send(320, false), Delivery { slow: true, wants_key: false }, "demasiado: se corta");
-        assert_eq!(send(340, false), Delivery { slow: true, wants_key: false }, "aún hay en camino");
-        pending.lock().unwrap().drain(..4);
-        assert_eq!(send(360, false), Delivery { slow: false, wants_key: true }, "se puso al día");
-        assert_eq!(send(380, true), ok);
+        assert_eq!(send(170, false), Delivery { slow: true, wants_key: false }, "se atrasa");
+        assert_eq!(send(350, false), Delivery { slow: true, wants_key: false }, "demasiado: se corta");
+        assert_eq!(send(360, false), Delivery { slow: true, wants_key: false }, "aún hay en camino");
+        flight.lock().unwrap().confirm(3, 370 * MS);
+        assert_eq!(send(380, false), Delivery { slow: false, wants_key: true }, "se puso al día");
+        assert_eq!(send(390, true), ok);
         let count = std::iter::from_fn(|| sent.try_recv().ok()).count();
         assert_eq!(count, 5);
     }

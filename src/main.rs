@@ -18,6 +18,7 @@ mod links;
 mod net;
 mod pace;
 mod photo;
+mod quality;
 mod stream;
 mod title;
 mod ui;

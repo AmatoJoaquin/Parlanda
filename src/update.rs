@@ -33,6 +33,10 @@ const MAX_FILE: u64 = 200 << 20;
 static ASKED: LazyLock<Mutex<Pace>> = LazyLock::new(|| Mutex::new(Pace::new(60, 0.5)));
 static GIVEN: LazyLock<Mutex<Pace>> = LazyLock::new(|| Mutex::new(Pace::new(20, 1.0 / 60.0)));
 const PATIENCE: Duration = Duration::from_secs(20);
+/// El programa se entrega a 4 Mbps entre todos los que lo piden, para no quitarle la subida a la llamada.
+const PIECE: usize = 16 << 10;
+static SPEED: LazyLock<tokio::sync::Mutex<Pace>> =
+    LazyLock::new(|| tokio::sync::Mutex::new(Pace::new(16, 4e6 / 8.0 / PIECE as f32)));
 
 #[cfg(not(test))]
 static KEY: LazyLock<PublicKey> =
@@ -94,7 +98,10 @@ async fn serve_with(
                 send.write_all(&firma::pack(version)).await?;
             } else {
                 send.write_all(&(file.len() as u64).to_le_bytes()).await?;
-                send.write_all(&file).await?;
+                for piece in file.chunks(PIECE) {
+                    SPEED.lock().await.wait().await;
+                    send.write_all(piece).await?;
+                }
             }
             anyhow::Ok(send.finish()?)
         };
@@ -151,7 +158,7 @@ pub mod tests {
     pub const NEW: Version = (99, 1, 2);
 
     pub fn program(version: Version) -> Vec<u8> {
-        firma::seal(vec![42; 3 << 20], version, &KEY)
+        firma::seal(vec![42; 300 << 10], version, &KEY)
     }
 
     /// Pide el programa a quien contesta con `theirs`.
