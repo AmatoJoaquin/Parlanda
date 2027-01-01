@@ -48,7 +48,8 @@ struct Events(IMFMediaEventGenerator);
 unsafe impl Send for Events {}
 
 impl Encoder {
-    pub fn new(gpu: &Gpu, size: Size, bitrate: u32, signals: Sender<Signal>) -> Result<Self> {
+    /// `id` acompaña a sus avisos: dos codificadores pueden avisar por el mismo canal.
+    pub fn new(gpu: &Gpu, size: Size, bitrate: u32, id: u32, signals: Sender<(u32, Signal)>) -> Result<Self> {
         unsafe {
             start_media_foundation()?;
             let transform = hardware_encoder(gpu)?;
@@ -94,7 +95,7 @@ impl Encoder {
                         Ok(kind) if kind == METransformHaveOutput => Signal::HaveOutput,
                         _ => continue,
                     };
-                    if signals.send(signal).is_err() {
+                    if signals.send((id, signal)).is_err() {
                         break;
                     }
                 }
@@ -367,7 +368,7 @@ mod tests {
         let (gpu, viewer) = (Gpu::for_video().unwrap(), Gpu::for_video().unwrap());
         let (tx, signals) = mpsc::channel();
         let started = Instant::now();
-        let mut encoder = Encoder::new(&gpu, size, bitrate, tx).unwrap();
+        let mut encoder = Encoder::new(&gpu, size, bitrate, 0, tx).unwrap();
         let decoder = Decoder::new(&viewer, size).unwrap();
         eprintln!("{size:?}: arranque {:?}", started.elapsed());
         let to_yuv = Converter::to_yuv(&gpu, source, size).unwrap();
@@ -391,20 +392,20 @@ mod tests {
             let t = Instant::now();
             loop {
                 match signals.recv_timeout(Duration::from_secs(2)).expect("el codificador no pide cuadros") {
-                    Signal::NeedInput => break,
-                    Signal::HaveOutput => panic!("salida que nadie pidió"),
+                    (_, Signal::NeedInput) => break,
+                    (_, Signal::HaveOutput) => panic!("salida que nadie pidió"),
                 }
             }
             encoder.feed(surface, n as i64 * FRAME_TIME, n == 0 || n == 40).unwrap();
             // Un cuadro entra, ese mismo cuadro sale: el codificador no acumula retraso.
             let packet = loop {
                 let signal = signals.recv_timeout(Duration::from_secs(2)).expect("retiene cuadros");
-                if matches!(signal, Signal::HaveOutput)
+                if matches!(signal, (_, Signal::HaveOutput))
                     && let Some(packet) = encoder.take().unwrap()
                 {
                     break packet;
                 }
-                assert!(matches!(signal, Signal::HaveOutput), "pide otro cuadro antes de entregar este");
+                assert!(matches!(signal, (_, Signal::HaveOutput)), "pide otro cuadro antes de entregar este");
             };
             encode += t.elapsed();
             assert_eq!(packet.time, n as i64 * FRAME_TIME);

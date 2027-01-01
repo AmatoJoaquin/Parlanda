@@ -176,6 +176,11 @@ impl Converter {
         Self::new(gpu, input, output, YUV, RGB)
     }
 
+    /// Cambia el tamaño de una imagen que ya está lista para codificar.
+    pub fn resize(gpu: &Gpu, input: Size, output: Size) -> Result<Self> {
+        Self::new(gpu, input, output, YUV, YUV)
+    }
+
     fn new(
         gpu: &Gpu,
         input: Size,

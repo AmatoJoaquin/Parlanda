@@ -1700,7 +1700,11 @@ impl Session {
                     0 => "Nadie mira todavía".into(),
                     n => {
                         let fps = broadcast.screen.meter.fps.load(Relaxed);
-                        format!("Te mira{} {n}, {fps} FPS", if n == 1 { "" } else { "n" })
+                        let light = match broadcast.screen.light.load(Relaxed) {
+                            0 => String::new(),
+                            light => format!(", {light} con menos calidad por su conexión"),
+                        };
+                        format!("Te mira{} {n}, {fps} FPS{light}", if n == 1 { "" } else { "n" })
                     }
                 };
                 let screen = config.hide_preview.then_some(true);

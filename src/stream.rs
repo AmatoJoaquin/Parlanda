@@ -1,4 +1,5 @@
-//! Transmisión de pantalla. Se codifica una sola vez y se envía directo a cada persona que mira;
+//! Transmisión de pantalla. Se codifica una vez, y otra más liviana si alguien no llega a recibir la
+//! primera, y se envía directo a cada persona que mira;
 //! si nadie mira, tampoco uno mismo, no se captura ni se codifica nada.
 
 use std::{
@@ -32,23 +33,17 @@ use crate::{
     gpu::{Converter, Gpu, Mark, SharedId, Size, texture_size},
     group::Scope,
     net::{self, MAX_MEMBERS, Room},
-    quality::{MIN_BITRATE, Quality},
+    quality::{Delivery, Link, MIN_BITRATE, MS, Quality, sort},
 };
 
 pub const MAX_STREAMS: usize = 5;
 const TICK: Duration = Duration::from_nanos(1_000_000_000 / FPS as u64);
-/// Retraso, por encima del normal de esa conexión, con el que conviene bajar la calidad...
-const SLOW: i64 = 80 * MS;
-/// ...y con el que se dejan de enviar cuadros hasta que se ponga al día.
-const LATE: i64 = 250 * MS;
-/// Lo mismo por un relay: ahí la cola no tiene límite y la voz espera en ella.
-const LATE_INDIRECT: i64 = 50 * MS;
-/// Milisegundos en las unidades de `now()`.
-const MS: i64 = 10_000;
 /// Ancho y alto máximos de H.264 en la mayoría de las GPU.
 const MAX_SIDE: u32 = 4096;
-/// El video sale hacia cada uno por separado: lo que se sube, como mucho, entre todos.
-const UPLOAD: u32 = 40_000_000;
+/// El video sale hacia cada uno por separado: lo que se sube, como mucho, entre todos. Si no entra,
+/// alguno pasa a la versión liviana.
+const UPLOAD: u32 = 80_000_000;
+const CLASS_UPLOAD: u32 = 40_000_000;
 /// Lo mínimo a cada uno en una clase.
 const CLASS_MIN: u32 = 400_000;
 /// Cada cuánto, como mucho, se manda un cuadro completo si miran muchos.
@@ -90,7 +85,8 @@ pub struct Video {
     /// Lleva la segunda transmisión de cada uno.
     extra: bool,
     viewers: Mutex<HashMap<EndpointId, Viewer>>,
-    last_key: Mutex<Option<Instant>>,
+    /// De cada versión.
+    last_key: Mutex<[Option<Instant>; 2]>,
     watching: Mutex<HashMap<EndpointId, Watched>>,
     /// Simula una conexión lenta.
     #[cfg(test)]
@@ -104,69 +100,12 @@ struct Watched {
 
 struct Viewer {
     queue: mpsc::UnboundedSender<Bytes>,
-    flight: Arc<Mutex<Flight>>,
-    /// Solo se puede empezar, o retomar tras un salto, desde un cuadro completo.
-    waiting_key: bool,
-}
-
-/// Lo enviado a quien mira. Es la única forma de ver el retraso que se acumula en la red y no en
-/// este equipo.
-struct Flight {
-    /// Hora de cada cuadro que todavía no confirmó.
-    pending: VecDeque<i64>,
-    /// Lo que tarda una confirmación cuando la conexión está libre.
-    usual: i64,
-    /// La conexión pasa por un relay.
-    indirect: bool,
-}
-
-impl Flight {
-    /// `rtt`: la ida y vuelta medida antes de mandar video. Sin esa referencia, en una conexión muy
-    /// lenta se juntarían segundos de video antes de la primera confirmación.
-    fn new(rtt: Duration, indirect: bool) -> Self {
-        Self { pending: VecDeque::new(), usual: rtt.as_nanos() as i64 / 100, indirect }
-    }
-
-    /// Lo normal se aprende de lo que tardó cada cuadro en confirmarse, y no de cuánto lleva esperando
-    /// el que sigue: con alguien lejos eso daba de menos, y su conexión parecía lenta siempre.
-    fn confirm(&mut self, count: usize, now: i64) {
-        for sent in self.pending.drain(..count.min(self.pending.len())) {
-            // Sube de a poco por si cambió el camino: si no, uno más largo parecería lento siempre.
-            self.usual = (now - sent).min(self.usual + MS / 30);
-        }
-    }
-}
-
-impl Viewer {
-    fn send(&mut self, frame: &Bytes, packet: &Packet, now: i64) -> Delivery {
-        let mut flight = self.flight.lock().unwrap();
-        let Flight { pending, usual, indirect } = &mut *flight;
-        let late = pending.front().map_or(0, |oldest| now - oldest);
-        if self.waiting_key && !packet.key {
-            // Hasta que no se ponga al día, un cuadro completo solo empeora las cosas.
-            let ready = pending.len() <= 1;
-            return Delivery { slow: !ready, wants_key: ready };
-        }
-        if late > *usual + if *indirect { LATE_INDIRECT } else { LATE } {
-            self.waiting_key = true;
-            return Delivery { slow: true, wants_key: false };
-        }
-        self.waiting_key = false;
-        pending.push_back(packet.time);
-        let _ = self.queue.send(frame.clone());
-        Delivery { slow: late > *usual + SLOW, wants_key: false }
-    }
+    link: Arc<Mutex<Link>>,
 }
 
 struct Incoming {
     size: Size,
     packet: Packet,
-}
-
-#[derive(Default, Debug, PartialEq)]
-struct Delivery {
-    slow: bool,
-    wants_key: bool,
 }
 
 impl Video {
@@ -181,8 +120,8 @@ impl Video {
         let (watched, mut checked) = (conn.clone(), Instant::now());
         let path = move || watched.paths().iter().find(|path| path.is_selected()).map(|path| (path.rtt(), path.is_relay()));
         let (rtt, indirect) = path().unwrap_or((Duration::from_millis(100), false));
-        let flight = Arc::new(Mutex::new(Flight::new(rtt, indirect)));
-        let confirmed = flight.clone();
+        let link = Arc::new(Mutex::new(Link::new(rtt, indirect)));
+        let confirmed = link.clone();
         tokio::spawn(async move {
             let Ok((mut stream, mut answers)) = conn.open_bi().await else { return };
             // El chat y los avisos pasan antes; la voz ya va por delante de cualquier flujo.
@@ -203,20 +142,19 @@ impl Video {
             let confirm = async {
                 let mut bytes = [0; 64];
                 while let Ok(Some(count)) = answers.read(&mut bytes).await {
-                    // Puede empezar por un relay y pasar a directa, o al revés.
-                    let path = if checked.elapsed() > Duration::from_secs(1) { path() } else { None };
-                    let mut flight = confirmed.lock().unwrap();
-                    flight.confirm(count, now());
-                    if let Some((_, indirect)) = path {
-                        (flight.indirect, checked) = (indirect, Instant::now());
+                    let path = if checked.elapsed() > Duration::from_millis(100) { path() } else { None };
+                    let mut link = confirmed.lock().unwrap();
+                    link.confirm(count, now());
+                    if let Some((rtt, indirect)) = path {
+                        link.path(rtt, indirect, now());
+                        checked = Instant::now();
                     }
                 }
             };
             tokio::select! { () = send => {}, () = confirm => {} }
             let _ = stream.finish();
         });
-        let viewer = Viewer { queue, flight, waiting_key: true };
-        self.viewers.lock().unwrap().insert(id, viewer);
+        self.viewers.lock().unwrap().insert(id, Viewer { queue, link });
     }
 
     pub fn remove_viewer(&self, id: EndpointId) {
@@ -227,8 +165,13 @@ impl Video {
         self.viewers.lock().unwrap().len()
     }
 
-    fn indirect(&self) -> bool {
-        self.viewers.lock().unwrap().values().any(|viewer| viewer.flight.lock().unwrap().indirect)
+    /// Decide quién recibe cada versión. Devuelve cuántos la liviana, y si alguno es por un relay.
+    fn sort(&self, full: bool) -> (usize, bool) {
+        let viewers = self.viewers.lock().unwrap();
+        let mut links: Vec<_> = viewers.values().map(|viewer| viewer.link.lock().unwrap()).collect();
+        sort(&mut links, full, now());
+        let light = links.iter().filter(|link| link.light);
+        (light.clone().count(), light.clone().any(|link| link.indirect))
     }
 
     pub fn is_viewer(&self, id: EndpointId) -> bool {
@@ -250,7 +193,8 @@ impl Video {
         }
     }
 
-    fn send(&self, size: Size, packet: &Packet) -> Delivery {
+    /// Envía un cuadro a quienes reciben esa versión; `light` vacío, a todos.
+    fn send(&self, light: Option<bool>, size: Size, packet: &Packet) -> Delivery {
         let mut frame = Vec::with_capacity(HEADER + packet.data.len());
         frame.extend((packet.data.len() as u32).to_le_bytes());
         frame.push(packet.key as u8);
@@ -260,23 +204,37 @@ impl Video {
         frame.extend(&packet.data);
         let frame = Bytes::from(frame);
 
-        let (mut delivery, mut slow) = (Delivery::default(), 0);
+        let (mut delivery, mut slow, mut count) = (Delivery::default(), 0, 0);
         let mut viewers = self.viewers.lock().unwrap();
         viewers.retain(|_, viewer| {
             if viewer.queue.is_closed() {
                 return false;
             }
-            let one = viewer.send(&frame, packet, now());
+            let mut link = viewer.link.lock().unwrap();
+            if light.is_some_and(|light| light != link.light) {
+                return true;
+            }
+            let one = link.send(packet.key, packet.time, now());
+            if one.send {
+                let _ = viewer.queue.send(frame.clone());
+            }
+            count += 1;
             slow += one.slow as usize;
             delivery.wants_key |= one.wants_key;
+            delivery.longer |= one.longer;
             true
         });
-        // En una clase, la mala conexión de unos pocos no le baja la calidad al resto: a ellos les
-        // llegan menos cuadros.
-        let many = viewers.len() >= MAX_MEMBERS;
-        delivery.slow = if many { slow * 4 > viewers.len() } else { slow > 0 };
+        let many = count >= MAX_MEMBERS;
+        delivery.slow = match light {
+            // Si se atrasan casi todos, lo que falta es subida de quien comparte.
+            Some(false) => slow * 4 > count * 3,
+            // En una clase, la mala conexión de unos pocos no le baja la calidad al resto: a ellos les
+            // llegan menos cuadros.
+            _ if many => slow * 4 > count,
+            _ => slow > 0,
+        };
         // Tampoco les gasta los bits a todos en cuadros completos cada vez que uno se pone al día.
-        let mut last_key = self.last_key.lock().unwrap();
+        let last_key = &mut self.last_key.lock().unwrap()[light.unwrap_or_default() as usize];
         if packet.key {
             *last_key = Some(Instant::now());
         }
@@ -583,6 +541,7 @@ fn broadcast(
             Err(e) => break Err(e),
         }
         screen.meter.fps.store(0, Relaxed);
+        screen.light.store(0, Relaxed);
         room.changed();
         while room.video_of(extra).viewers() == 0 && !screen.is_seen() && !stop.load(Relaxed) {
             thread::sleep(Duration::from_millis(50));
@@ -601,6 +560,80 @@ enum Pause {
     Idle,
     /// Hay que seguir enseguida con otro tamaño de imagen.
     Resize,
+}
+
+/// La versión para quienes no llegan a recibir la principal. Sale de las mismas imágenes.
+struct Light {
+    id: u32,
+    size: Size,
+    encoder: Encoder,
+    converter: Converter,
+    surfaces: Vec<ID3D11Texture2D>,
+    newest: usize,
+    stale: bool,
+    credits: u32,
+    want_key: bool,
+    since: Instant,
+}
+
+/// Para pasarlo entre hilos: la GPU de video está protegida para usarse desde varios.
+struct Shared<T>(T);
+unsafe impl<T> Send for Shared<T> {}
+
+impl<T> Shared<T> {
+    fn get(self) -> T {
+        self.0
+    }
+}
+
+impl Light {
+    /// Abrir un codificador lleva hasta 80 ms: aparte, quienes reciben la principal no lo notan.
+    fn open(gpu: &Gpu, full: Size, size: Size, bitrate: u32, id: u32, signals: &Signals) -> JoinHandle<Result<Shared<Self>>> {
+        let (gpu, signals) = (Shared(gpu.clone()), signals.clone());
+        thread::spawn(move || {
+            unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).ok()? };
+            Self::new(&gpu.get(), full, size, bitrate, id, &signals).map(Shared)
+        })
+    }
+
+    fn close(self) {
+        let light = Shared(self);
+        thread::spawn(move || drop(light.get()));
+    }
+
+    fn new(gpu: &Gpu, full: Size, size: Size, bitrate: u32, id: u32, signals: &Signals) -> Result<Self> {
+        Ok(Self {
+            id,
+            size,
+            encoder: Encoder::new(gpu, size, bitrate, id, signals.clone())?,
+            converter: Converter::resize(gpu, full, size)?,
+            surfaces: surfaces(gpu, size, 6)?,
+            newest: 0,
+            stale: true,
+            credits: 0,
+            want_key: true,
+            since: Instant::now(),
+        })
+    }
+
+    fn feed(&mut self, picture: &ID3D11Texture2D) -> Result<()> {
+        if self.credits == 0 {
+            return Ok(());
+        }
+        if std::mem::take(&mut self.stale) {
+            self.newest = (self.newest + 1) % self.surfaces.len();
+            self.converter.run(picture, 0, self.converter.input(), &self.surfaces[self.newest])?;
+        }
+        self.credits -= 1;
+        self.encoder.feed(&self.surfaces[self.newest], now(), self.want_key)
+    }
+}
+
+type Signals = sync_mpsc::Sender<(u32, Signal)>;
+
+fn surfaces(gpu: &Gpu, size: Size, count: usize) -> Result<Vec<ID3D11Texture2D>> {
+    let plain = D3D11_RESOURCE_MISC_FLAG(0);
+    (0..count).map(|_| gpu.texture(size, DXGI_FORMAT_NV12, D3D11_BIND_RENDER_TARGET, plain)).collect()
 }
 
 /// Captura y envía a 60 cuadros por segundo hasta que se detenga o nadie mire por un rato.
@@ -627,25 +660,20 @@ fn transmit(
     let class = !camera && room.scope() == Scope::Education;
     let target = |viewers| match () {
         _ if camera => camera_bitrate(viewers),
-        _ => screen_bitrate(full, viewers),
+        _ => screen_bitrate(full, viewers, if class { CLASS_UPLOAD } else { UPLOAD }),
     };
     let fit_size = |full, now, bitrate| fit_size(full, now, if class { bitrate * CLASS_DETAIL } else { bitrate });
-    let (viewers, indirect) = (room.video_of(extra).viewers(), room.video_of(extra).indirect());
     let least = if class { CLASS_MIN } else { MIN_BITRATE };
-    let quality = quality.get_or_insert_with(|| Quality::new(target(viewers), least, viewers, indirect));
+    let viewers = room.video_of(extra).viewers();
+    let quality = quality.get_or_insert_with(|| Quality::new(target(viewers), least, viewers, false));
     // Al empezar va con poco y sube enseguida: el tamaño es el que corresponde a donde va a llegar.
     let size = fit_size(full, quality.size, if quality.size.is_some() { quality.bitrate } else { quality.target });
     quality.size = Some(size);
     let (signals_tx, signals) = sync_mpsc::channel();
-    let mut encoder = Encoder::new(gpu, size, quality.bitrate, signals_tx)?;
+    let mut encoder = Encoder::new(gpu, size, quality.bitrate, 0, signals_tx.clone())?;
     let mut converter = Converter::to_yuv(gpu, texture_size(&first.texture), size)?;
     // Además de las que están en camino, la que se envía y las que retiene el codificador.
-    let surfaces = (0..UNDERWAY + 4)
-        .map(|_| {
-            let misc = D3D11_RESOURCE_MISC_FLAG(0);
-            gpu.texture(size, DXGI_FORMAT_NV12, D3D11_BIND_RENDER_TARGET, misc)
-        })
-        .collect::<Result<Vec<_>>>()?;
+    let surfaces = surfaces(gpu, size, UNDERWAY + 4)?;
     converter.run(&first.texture, 0, first.visible, &surfaces[0])?;
     drop(first);
     announce(room, extra, Some(size));
@@ -657,19 +685,28 @@ fn transmit(
     let (mut newest, mut underway) = (0, Underway::default());
     let mut next = Instant::now();
     let (mut watched, started) = (Instant::now(), Instant::now());
+    let (mut light, mut lower, mut ids): (Option<Light>, Option<Quality>, u32) = (None, None, 0);
+    let mut opening: Option<JoinHandle<Result<Shared<Light>>>> = None;
+    let mut early = 0; // Cuadros que pidió antes de terminar de abrirse.
+    // Una GPU que no puede con dos: queda la principal para todos, con menos cuadros a quien no llega.
+    let mut only_one = false;
+    let fails = |e: anyhow::Error| eprintln!("[video] sin versión liviana: {e:#}");
     loop {
         // El codificador avisa apenas termina: el cuadro sale sin esperar al siguiente turno.
         let wait = next.saturating_duration_since(Instant::now());
         if !wait.is_zero() {
             match signals.recv_timeout(wait) {
-                Ok(Signal::NeedInput) => credits += 1,
-                Ok(Signal::HaveOutput) => {
+                Ok((0, Signal::NeedInput)) => credits += 1,
+                Ok((0, Signal::HaveOutput)) => {
                     let Some(packet) = encoder.take()? else { continue };
                     want_key &= !packet.key;
-                    let delivery = video.send(size, &packet);
+                    let delivery = video.send((!only_one).then_some(false), size, &packet);
                     want_key |= delivery.wants_key;
+                    if delivery.longer {
+                        quality.forget();
+                    }
                     // Si no mira nadie no hay nada que aprender de la conexión.
-                    if video.viewers() > 0
+                    if video.viewers() > screen.light.load(Relaxed) as usize
                         && let Some(bitrate) = quality.adapt(delivery.slow, Instant::now())
                     {
                         encoder.set_bitrate(bitrate);
@@ -679,6 +716,37 @@ fn transmit(
                         return Ok(Pause::Resize);
                     }
                     if counter.count(packet.data.len()) {
+                        room.changed();
+                    }
+                }
+                Ok((id, Signal::NeedInput)) if opening.is_some() && id == ids => early += 1,
+                Ok((id, signal)) => {
+                    // Puede ser el último aviso de una que ya no está.
+                    let Some(version) = light.as_mut().filter(|light| light.id == id) else { continue };
+                    if matches!(signal, Signal::NeedInput) {
+                        version.credits += 1;
+                        continue;
+                    }
+                    let packet = match version.encoder.take() {
+                        Ok(Some(packet)) => packet,
+                        Ok(None) => continue,
+                        Err(e) => {
+                            fails(e);
+                            (light, only_one) = (None, true);
+                            continue;
+                        }
+                    };
+                    version.want_key &= !packet.key;
+                    let delivery = video.send(Some(true), version.size, &packet);
+                    version.want_key |= delivery.wants_key;
+                    if delivery.longer && let Some(lower) = &mut lower {
+                        lower.forget();
+                    }
+                    if let Some(bitrate) = lower.as_mut().and_then(|q| q.adapt(delivery.slow, Instant::now())) {
+                        version.encoder.set_bitrate(bitrate);
+                    }
+                    // Si nadie recibe la principal, esto es lo que se transmite.
+                    if video.viewers() == screen.light.load(Relaxed) as usize && counter.count(packet.data.len()) {
                         room.changed();
                     }
                 }
@@ -700,8 +768,50 @@ fn transmit(
         }
         // Con más gente mirando, a cada uno le toca menos.
         let viewers = video.viewers();
-        if viewers > 0 && quality.aim(target(viewers), viewers, video.indirect(), Instant::now()) {
+        let goal = target(viewers);
+        if viewers > 0 && quality.aim(goal, viewers, false, Instant::now()) {
             encoder.set_bitrate(quality.bitrate);
+        }
+        let on_light = if only_one {
+            0
+        } else {
+            let (count, indirect) = video.sort(lower.as_ref().is_some_and(|l| l.bitrate >= quality.bitrate));
+            if let Some(opened) = opening.take_if(|opening| opening.is_finished()) {
+                match opened.join().unwrap_or_else(|_| bail!("se cayó al abrirla")) {
+                    Ok(new) => {
+                        let new = Light { credits: std::mem::take(&mut early), ..new.get() };
+                        light.replace(new).into_iter().for_each(Light::close);
+                    }
+                    Err(e) => {
+                        fails(e);
+                        only_one = true;
+                    }
+                }
+                if let (Some(light), Some(lower)) = (&light, &lower) {
+                    light.encoder.set_bitrate(lower.bitrate);
+                }
+            }
+            if count == 0 {
+                light.take().into_iter().for_each(Light::close);
+                lower = None;
+            } else {
+                let now = Instant::now();
+                let lower = lower.get_or_insert_with(|| Quality::new(goal, least, count, indirect));
+                let falls = lower.aim(goal, count, indirect, now);
+                let wanted = fit_size(size, lower.size, lower.bitrate);
+                let settled = |light: &Light| light.since.max(lower.since).elapsed() > Duration::from_secs(3);
+                if opening.is_none() && light.as_ref().is_none_or(|light| light.size != wanted && settled(light)) {
+                    (ids, early) = (ids + 1, 0);
+                    lower.size = Some(wanted);
+                    opening = Some(Light::open(gpu, size, wanted, lower.bitrate, ids, &signals_tx));
+                } else if let (true, Some(light)) = (falls, &light) {
+                    light.encoder.set_bitrate(lower.bitrate);
+                }
+            }
+            count
+        };
+        if screen.light.swap(on_light as u32, Relaxed) != on_light as u32 {
+            room.changed();
         }
         let alone = watched.elapsed() > Duration::from_secs(2);
         if alone {
@@ -730,11 +840,18 @@ fn transmit(
         // El codificador hace de a una: con la GPU atrasada, una sin terminar frenaría a las de atrás.
         if let Some(done) = underway.next_here(gpu)? {
             (current, stale) = (done, true);
+            if let Some(light) = &mut light {
+                light.stale = true;
+            }
         }
         // Sin cambios en pantalla se repite el último: el ritmo es siempre de 60.
-        if credits > 0 && !alone {
+        if credits > 0 && !alone && (viewers > on_light || viewers == 0) {
             credits -= 1;
             encoder.feed(&surfaces[current], now(), want_key)?;
+        }
+        if let Some(Err(e)) = light.as_mut().map(|light| light.feed(&surfaces[current])) {
+            fails(e);
+            (light, only_one) = (None, true);
         }
         // Después de entregar el cuadro, para no demorar a los demás.
         if !screen.is_seen() {
@@ -822,8 +939,8 @@ pub fn bitrate_for(size: Size) -> u32 {
 }
 
 /// Lo que usa una pantalla compartida por cada persona que la mira.
-fn screen_bitrate(size: Size, viewers: usize) -> u32 {
-    (UPLOAD / viewers.max(1) as u32).min(bitrate_for(size))
+fn screen_bitrate(size: Size, viewers: usize, upload: u32) -> u32 {
+    (upload / viewers.max(1) as u32).min(bitrate_for(size))
 }
 
 /// Lo que usa la cámara por cada persona que la mira. Entre todas, hasta 10 Mbps: en una sala llena
@@ -849,6 +966,8 @@ pub struct Screen {
     /// Textura donde está el último cuadro, para abrirla desde la ventana.
     pub picture: Mutex<Option<(SharedId, Size)>>,
     pub meter: Meter,
+    /// Cuántos reciben la versión liviana, porque no llegan a la principal. Solo para la propia.
+    pub light: AtomicU32,
     /// No se pudo mostrar en este equipo.
     pub failed: AtomicBool,
     /// Cuándo la mostró la ventana por última vez. Solo cuenta para la propia.
@@ -990,9 +1109,11 @@ mod tests {
         assert_eq!(output_size((1001, 601), None), (1000, 600), "lados pares");
         assert_eq!(bitrate_for((1920, 1080)) / 1_000_000, 7);
         assert_eq!(bitrate_for((3840, 2160)) / 1_000_000, 31);
-        assert_eq!(screen_bitrate((1920, 1080), 1), bitrate_for((1920, 1080)));
-        assert!(screen_bitrate((3840, 2160), 9) * 9 <= UPLOAD);
-        assert_eq!(fit_size((1920, 1080), None, screen_bitrate((1920, 1080), 49) * CLASS_DETAIL), (1920, 1080));
+        assert_eq!(screen_bitrate((1920, 1080), 1, UPLOAD), bitrate_for((1920, 1080)));
+        assert!(screen_bitrate((3840, 2160), 9, UPLOAD) * 9 <= UPLOAD);
+        let four = screen_bitrate((3840, 2160), 4, UPLOAD);
+        assert_eq!(fit_size((3840, 2160), None, four), (3840, 2160), "4K sigue en 4K con cuatro mirando");
+        assert_eq!(fit_size((1920, 1080), None, screen_bitrate((1920, 1080), 49, CLASS_UPLOAD) * CLASS_DETAIL), (1920, 1080));
     }
 
     #[test]
@@ -1070,7 +1191,7 @@ mod tests {
         let mut turn = tokio::time::interval(TICK);
         for frame in 0..120 {
             turn.tick().await;
-            let delivery = ana.video.send((1920, 1080), &Packet { key: frame == 0, time: now(), data: vec![0; 1000] });
+            let delivery = ana.video.send(None, (1920, 1080), &Packet { key: frame == 0, time: now(), data: vec![0; 1000] });
             assert!(!delivery.slow, "cuadro {frame}: lo toma por una conexión lenta");
         }
         ana.leave().await;
@@ -1111,7 +1232,7 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         const SECONDS: u32 = 10;
-        let bitrate = screen_bitrate((1920, 1080), rooms.len() - 1);
+        let bitrate = screen_bitrate((1920, 1080), rooms.len() - 1, CLASS_UPLOAD);
         let (before, busy, started) = (crate::net::tests::sent(&teacher), cpu(), Instant::now());
         let mut turn = tokio::time::interval(TICK);
         let (mut slow, mut keys, mut key) = (0, 0, true);
@@ -1119,7 +1240,7 @@ mod tests {
             turn.tick().await;
             keys += key as u32;
             let packet = Packet { key, time: now(), data: vec![7; (bitrate / 8 / FPS) as usize] };
-            let delivery = teacher.video.send((1920, 1080), &packet);
+            let delivery = teacher.video.send(None, (1920, 1080), &packet);
             if delivery.slow {
                 eprint!("{frame} ");
             }
@@ -1148,47 +1269,6 @@ mod tests {
         }
         eprintln!("al peor de los demás: {} de {} cuadros, retraso p95 {:.0} ms", worst.0, SECONDS * FPS, worst.1);
         assert!(slow == 0 && worst.0 > SECONDS * FPS * 3 / 4, "{worst:?}, {slow}");
-    }
-
-    /// Alguien a 150 ms: sus confirmaciones tardan siempre lo mismo, y eso no es atraso.
-    #[test]
-    fn a_far_viewer_is_not_a_slow_one() {
-        let (queue, _sent) = mpsc::unbounded_channel();
-        let flight = Arc::new(Mutex::new(Flight::new(Duration::from_millis(150), false)));
-        let mut viewer = Viewer { queue, flight: flight.clone(), waiting_key: true };
-        for frame in 0..300 {
-            let at = frame * 16 * MS;
-            if frame >= 10 {
-                flight.lock().unwrap().confirm(1, at);
-            }
-            let delivery = viewer.send(&Bytes::new(), &Packet { key: frame == 0, time: at, data: vec![] }, at);
-            assert_eq!(delivery, Delivery::default(), "cuadro {frame}");
-        }
-    }
-
-    #[test]
-    fn late_viewers_skip_ahead() {
-        let (queue, mut sent) = mpsc::unbounded_channel();
-        let flight = Arc::new(Mutex::new(Flight::new(Duration::from_millis(34), false)));
-        let mut viewer = Viewer { queue, flight: flight.clone(), waiting_key: true };
-        let mut send = |ms: i64, key| {
-            let packet = Packet { key, time: ms * MS, data: vec![] };
-            viewer.send(&Bytes::new(), &packet, ms * MS)
-        };
-        let ok = Delivery::default();
-        assert_eq!(send(0, false), Delivery { slow: false, wants_key: true }, "empieza con uno completo");
-        assert_eq!(send(16, true), ok);
-        flight.lock().unwrap().confirm(1, 50 * MS);
-        assert_eq!(send(50, false), ok, "34 ms es lo normal en esta conexión");
-        assert_eq!(send(90, false), ok);
-        assert_eq!(send(170, false), Delivery { slow: true, wants_key: false }, "se atrasa");
-        assert_eq!(send(350, false), Delivery { slow: true, wants_key: false }, "demasiado: se corta");
-        assert_eq!(send(360, false), Delivery { slow: true, wants_key: false }, "aún hay en camino");
-        flight.lock().unwrap().confirm(3, 370 * MS);
-        assert_eq!(send(380, false), Delivery { slow: false, wants_key: true }, "se puso al día");
-        assert_eq!(send(390, true), ok);
-        let count = std::iter::from_fn(|| sent.try_recv().ok()).count();
-        assert_eq!(count, 5);
     }
 
     fn clock_ms() -> u32 {
@@ -1612,6 +1692,39 @@ mod tests {
         assert!(last.0.1 < 900 && last.1 >= 50, "{last:?}");
         ana.leave().await;
         beto.leave().await;
+    }
+
+    /// Con dos mirando, el de la mala conexión recibe otra versión y el otro no se entera.
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore]
+    async fn gpu_a_slow_viewer_does_not_touch_the_rest() {
+        let clock = Clock::open(1920, 1080, true);
+        let net = Net::Local(MemoryLookup::new());
+        let (ana, beto) = pair(net.clone()).await;
+        let carla = Room::join(ana.code.clone(), "Carla", net, Arc::new(|| {})).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        carla.video.limit_kbps.store(1500, Relaxed);
+        let broadcast = Broadcast::start(ana.clone(), Source::Window(clock.window), None, Sound::Off, false);
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let watching = [&beto, &carla].map(|room| Watching::start(room.clone(), ana.id().into()));
+        let (mut seen, before) = ([const { Vec::new() }; 2], cpu());
+        for _ in 0..18 {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            for (seen, watching) in seen.iter_mut().zip(&watching) {
+                let height = watching.screen.picture.lock().unwrap().map_or(0, |(_, size)| size.1);
+                seen.push((height, watching.screen.meter.fps.load(Relaxed)));
+            }
+        }
+        let light = broadcast.screen.light.load(Relaxed);
+        eprintln!("buena conexión: {:?}\nmala: {:?}", seen[0], seen[1]);
+        eprintln!("en la liviana: {light}; {:.2} núcleos entre los tres", (cpu() - before) / 18.0);
+        tokio::task::spawn_blocking(move || drop((watching, broadcast))).await.unwrap();
+        // Al abrir la otra, un cuadro puede salir una décima tarde, pero no se pierde ninguno.
+        assert!(seen[0][2..].windows(2).all(|two| two[0].0 == 1080 && two[0].1 + two[1].1 >= 114));
+        assert!(light == 1 && seen[1][17].0 < 1080 && seen[1][17].1 >= 50);
+        for room in [ana, beto, carla] {
+            room.leave().await;
+        }
     }
 
     /// Hace de juego sin límite de FPS: a pantalla completa, al frente y con toda la GPU, desde otro

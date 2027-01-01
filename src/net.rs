@@ -2078,11 +2078,11 @@ async fn bind(net: &Net, key: SecretKey, alpns: &[&[u8]]) -> Result<Endpoint> {
     let transport = QuicTransportConfig::builder()
         .max_idle_timeout(Some(IDLE.try_into()?))
         .keep_alive_interval(Duration::from_secs(4))
-        // Lo enviado y sin confirmar es retraso para el video. Alcanza para 40 Mbps a 100 ms.
-        .send_window(512 * 1024)
+        // Lo enviado y sin confirmar es retraso para el video. Alcanza para 4K a 250 ms.
+        .send_window(1024 * 1024)
         // El de siempre (Cubic) llena la cola del router antes de frenar, y la voz espera ahí. Además toma
         // cada paquete que pierde el WiFi como falta de internet.
-        .congestion_controller_factory(Arc::new(noq_proto::congestion::Bbr3Config::default()))
+        .congestion_controller_factory(Arc::new(crate::steady::Steady))
         .build();
     let builder = match net {
         Net::Public => Endpoint::builder(presets::N0),

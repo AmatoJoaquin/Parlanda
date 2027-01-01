@@ -19,6 +19,7 @@ mod net;
 mod pace;
 mod photo;
 mod quality;
+mod steady;
 mod stream;
 mod title;
 mod ui;
