@@ -143,10 +143,10 @@ fn logo(painter: &egui::Painter, place: egui::Rect) {
     let at = |x: f32, y: f32| place.min + vec2(x, y) * one;
     let dark = Color32::from_rgb(0x1C, 0x1A, 0x17);
     painter.rect_filled(place, 58.0 * one, Color32::from_rgb(0xF4, 0xB0, 0x4A));
-    painter.rect_filled(egui::Rect::from_min_max(at(56.0, 32.0), at(106.0, 224.0)), 25.0 * one, dark);
+    painter.rect_filled(egui::Rect::from_min_max(at(70.0, 32.0), at(112.0, 224.0)), 21.0 * one, dark);
     let light = Color32::from_rgb(0xFF, 0xF6, 0xE4);
-    for (x, y, color) in [(137.4, 57.2, dark), (177.3, 93.2, light), (177.3, 146.8, dark), (137.4, 182.8, dark)] {
-        painter.circle_filled(pos2(at(x, y).x, at(x, y).y), 23.5 * one, color);
+    for (x, y, color) in [(138.2, 51.2, dark), (170.8, 81.0, light), (170.8, 125.1, dark), (138.2, 154.9, dark)] {
+        painter.circle_filled(pos2(at(x, y).x, at(x, y).y), 19.2 * one, color);
     }
 }
 
