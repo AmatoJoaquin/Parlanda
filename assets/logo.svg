@@ -1,10 +1,9 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
 <!-- La P de Parlanda: gente en ronda, y a uno le toca hablar. -->
 <path d="M58 0h140c32 0 58 26 58 58v140c0 32-26 58-58 58H58c-32 0-58-26-58-58V58C0 26 26 0 58 0z" fill="#f4b04a"/>
-<g transform="translate(14 0)"><path d="M67 32a25 25 0 0 1 25 25v142a25 25 0 0 1-50 0V57a25 25 0 0 1 25-25z" fill="#1c1a17"/>
-<circle cx="123.4" cy="57.2" r="23.5" fill="#1c1a17"/>
-<circle cx="163.3" cy="93.2" r="23.5" fill="#fff6e4"/>
-<circle cx="163.3" cy="146.8" r="23.5" fill="#1c1a17"/>
-<circle cx="123.4" cy="182.8" r="23.5" fill="#1c1a17"/>
-</g>
+<path d="M91 32a21 21 0 0 1 21 21v150a21 21 0 0 1-42 0V53a21 21 0 0 1 21-21z" fill="#1c1a17"/>
+<circle cx="138.2" cy="51.2" r="19.2" fill="#1c1a17"/>
+<circle cx="170.8" cy="81" r="19.2" fill="#fff6e4"/>
+<circle cx="170.8" cy="125.1" r="19.2" fill="#1c1a17"/>
+<circle cx="138.2" cy="154.9" r="19.2" fill="#1c1a17"/>
 </svg>
