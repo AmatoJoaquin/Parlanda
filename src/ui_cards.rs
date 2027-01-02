@@ -207,6 +207,11 @@ pub fn card(
     };
     response.widget_info(|| WidgetInfo::labeled(WidgetType::Image, true, format!("{label}{up}")));
 
+    // En la tira de una ventana chica el nombre taparía la cara: ahí se ve al pasar el mouse.
+    let tiny = place.height() < 56.0;
+    // En una clase grande las tarjetas son bajas, y el nombre se achica con ellas.
+    let (inset, pad) = if place.height() < 100.0 { (4.0, vec2(6.0, 2.0)) } else { (8.0, vec2(8.0, 4.0)) };
+    let tag = ui.fonts_mut(|fonts| fonts.row_height(&semibold(13.0))) + pad.y * 2.0;
     let painter = ui.painter_at(place);
     painter.rect_filled(place, round, if card.feed.is_some() { FIELD } else { SIDE });
     match (card.feed, picture) {
@@ -225,11 +230,13 @@ pub fn card(
         }
         (None, _) => {
             // Pocos tamaños: cada uno guarda su propia copia de la foto.
-            let radius = [72.0, 48.0, 32.0, 20.0].into_iter().find(|r| r * 2.6 < place.height()).unwrap_or(12.0);
+            let free = place.height() - if tiny { 0.0 } else { inset + tag };
+            let radius = [72.0, 48.0, 32.0, 20.0, 14.0].into_iter().find(|r| r * 2.6 < place.height() && r * 2.0 + 8.0 <= free);
+            let radius = radius.unwrap_or(12.0);
             let photo = faces.get(ui.ctx(), card.who, &card.photo, radius);
-            // En una tarjeta chica el nombre, que va abajo, taparía la cara.
-            let below = if place.height() < 56.0 { 0.0 } else { (radius + 34.0 - place.height() / 2.0).max(0.0) };
-            let center = place.center() - vec2(0.0, below.min(place.height() / 2.0 - radius - 2.0));
+            // En el centro, salvo que el nombre, que va abajo, la tape: ahí va en el medio de lo que queda.
+            let half = if radius + 4.0 <= free - place.height() / 2.0 { place.height() / 2.0 } else { free / 2.0 };
+            let center = egui::pos2(place.center().x, place.top() + half);
             avatar(&painter, center, radius, &card.name, photo);
         }
     }
@@ -239,22 +246,20 @@ pub fn card(
         _ if own => "Tú".into(),
         _ => card.name.clone(),
     };
-    // En la tira de una ventana chica el nombre taparía la cara: ahí se ve al pasar el mouse.
-    let tiny = place.height() < 56.0;
     let response = if tiny { response.on_hover_text(&name) } else { response };
     let mut text = egui::text::LayoutJob::default();
     let format = |size, color| egui::TextFormat { valign: Align::Center, ..egui::TextFormat::simple(size, color) };
     if card.muted {
-        text.append(icon::MIC_OFF, 0.0, format(FontId::proportional(12.0), DANGER));
+        text.append(icon::MIC_OFF, 0.0, format(FontId::proportional(12.0), if own { DANGER } else { WEAK }));
     }
     text.append(&name, if card.muted { 5.0 } else { 0.0 }, format(semibold(13.0), if card.lost { ACCENT } else { TEXT }));
-    text.wrap = egui::text::TextWrapping::truncate_at_width(place.width() - 32.0);
+    text.wrap = egui::text::TextWrapping::truncate_at_width(place.width() - (inset + pad.x) * 2.0);
     let text = painter.layout_job(text);
-    let back = text.size() + vec2(16.0, 8.0);
-    let back = egui::Rect::from_min_size(place.left_bottom() + vec2(8.0, -8.0 - back.y), back);
+    let back = text.size() + pad * 2.0;
+    let back = egui::Rect::from_min_size(place.left_bottom() + vec2(inset, -inset - back.y), back);
     if !tiny {
-        painter.rect_filled(back, CornerRadius::same(9), SMOKE);
-        painter.galley(back.min + vec2(8.0, 4.0), text, TEXT);
+        painter.rect_filled(back, CornerRadius::same(8), SMOKE);
+        painter.galley(back.min + pad, text, TEXT);
     }
     let edge = if card.speaking { Stroke::new(2.5, LIVE) } else { Stroke::new(1.0, LINE) };
     painter.rect_stroke(place, round, edge, egui::StrokeKind::Inside);

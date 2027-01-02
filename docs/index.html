@@ -21,7 +21,8 @@
   --verde: #58cf8b; --rojo: #f47c78; --rojo-fondo: #4a2628;
   --vidrio: rgb(255 255 255 / .055); --alto: rgb(255 255 255 / .086); --encima: rgb(255 255 255 / .14);
   --linea: rgb(255 255 255 / .133); --humo: rgb(18 19 23 / .8);
-  --radio: 14px;
+  /* Una curva por tamaño. Lo que va adentro de otra cosa: el radio de afuera menos la separación. */
+  --radio: 14px; --radio-medio: 12px; --radio-chico: 8px;
   color-scheme: dark;
 }
 [data-ambito="educacion"] { --arriba: 20 41 80; --abajo: 18 33 66; }
@@ -64,9 +65,10 @@ button { font: inherit; color: inherit; }
 
 .boton {
   display: inline-flex; align-items: center; justify-content: center; gap: 10px; min-height: 48px; padding: 10px 22px;
-  border-radius: 10px; background: var(--ambar); color: var(--sobre-ambar); font-weight: 600; text-decoration: none; white-space: nowrap;
+  border-radius: var(--radio-chico); background: var(--ambar); color: var(--sobre-ambar); font-weight: 600; text-decoration: none; white-space: nowrap;
 }
 .boton:hover { background: var(--ambar-vivo); color: var(--sobre-ambar); }
+.boton:active { background: var(--ambar); box-shadow: inset 0 0 0 2px var(--texto); }
 
 /* Barra de arriba: es lo único que tiene algo pasando por detrás, y lo único que lo desenfoca. */
 .titulo {
@@ -83,7 +85,7 @@ button { font: inherit; color: inherit; }
 .titulo nav { display: flex; gap: 24px; }
 .titulo nav a { color: var(--texto); text-decoration: none; font-size: 1rem; padding: 8px 0; }
 .titulo nav a:hover { color: var(--ambar-vivo); }
-.titulo .boton { min-height: 44px; padding: 6px 18px; border-radius: 13px; }
+.titulo .boton { min-height: 44px; padding: 6px 18px; border-radius: var(--radio-medio); }
 
 /* La sala */
 .sala { display: grid; grid-template: minmax(0, 1fr) auto / minmax(330px, 420px) minmax(0, 1fr); gap: 12px; margin-top: 12px; height: max(620px, min(100svh - 100px, 860px)); }
@@ -98,10 +100,10 @@ h1 { font-size: clamp(2.5rem, min(1rem + 3.4vw, 8svh), 4rem); letter-spacing: -.
 .cabeza { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 18px; }
 .cabeza strong { font-size: 1.125rem; font-weight: 600; }
 .cabeza .cuantos { color: var(--suave); font-size: .9375rem; font-variant-numeric: tabular-nums; }
-.ambitos { display: flex; gap: 4px; padding: 4px; margin-left: auto; border-radius: 12px; background: rgb(0 0 0 / .35); }
+.ambitos { display: flex; gap: 4px; padding: 4px; margin-left: auto; border-radius: var(--radio-medio); background: rgb(0 0 0 / .35); }
 .ambitos label { position: relative; cursor: pointer; }
 .ambitos input { position: absolute; inset: 0; opacity: 0; cursor: pointer; }
-.ambitos span { display: block; padding: 7px 14px; border-radius: 9px; font-size: .9375rem; }
+.ambitos span { display: block; padding: 7px 14px; border-radius: var(--radio-chico); font-size: .9375rem; }
 .ambitos label:hover span { background: var(--alto); }
 .ambitos :checked + span { background: var(--ambar-fondo); color: var(--ambar); }
 .ambitos :focus-visible + span { outline: 2px solid var(--ambar); outline-offset: 2px; }
@@ -113,11 +115,13 @@ h1 { font-size: clamp(2.5rem, min(1rem + 3.4vw, 8svh), 4rem); letter-spacing: -.
 .persona { position: relative; display: grid; place-items: center; min-height: 0; overflow: hidden; border: 1px solid var(--linea); border-radius: var(--radio); background: var(--vidrio); container-type: size; }
 .persona.habla { border: 2px solid var(--verde); }
 .foto { display: grid; place-items: center; width: min(62cqh, 46cqw, 104px); aspect-ratio: 1; margin-bottom: min(14cqh, 20px); border-radius: 50%; color: #17181b; font-weight: 600; font-size: min(28cqh, 21cqw, 46px); line-height: 1; }
-.nombre { position: absolute; left: 7px; bottom: 7px; max-width: calc(100% - 14px); display: flex; align-items: center; gap: 5px; padding: 3px 9px; border-radius: 8px; background: var(--humo); font-size: .875rem; font-weight: 600; line-height: 1.4; }
-.nombre .icono { width: 14px; height: 14px; color: var(--rojo); }
+.nombre { position: absolute; left: 7px; bottom: 7px; max-width: calc(100% - 14px); display: flex; align-items: center; gap: 5px; padding: 3px 9px; border-radius: var(--radio-chico); background: var(--humo); font-size: .875rem; font-weight: 600; line-height: 1.4; }
+/* El rojo queda para uno mismo: en una clase casi todos están en silencio, y no es un problema. */
+.nombre .icono { width: 14px; height: 14px; color: var(--suave); }
+.mia .nombre .icono { color: var(--rojo); }
 .mano { position: absolute; top: 7px; right: 7px; display: grid; place-items: center; width: 30px; height: 30px; border-radius: 50%; background: var(--ambar); color: var(--sobre-ambar); }
 .muchas .gente { gap: 6px; }
-.muchas .persona { border-radius: 9px; }
+.muchas .persona { border-radius: var(--radio-chico); }
 .muchas .foto { margin: 0; width: min(70cqh, 60cqw); font-size: min(32cqh, 28cqw); }
 .muchas .nombre { display: none; }
 .muchas .mia .nombre { display: flex; left: 3px; bottom: 3px; padding: 0 6px; font-size: .8125rem; }
@@ -128,8 +132,8 @@ h1 { font-size: clamp(2.5rem, min(1rem + 3.4vw, 8svh), 4rem); letter-spacing: -.
 .pantalla > svg { position: absolute; inset: 0; width: 100%; height: 100%; }
 #tinta { touch-action: none; cursor: crosshair; }
 #tinta path { fill: none; stroke-width: 5; stroke-linecap: round; stroke-linejoin: round; vector-effect: non-scaling-stroke; }
-.tintas { position: absolute; left: 10px; bottom: 10px; display: flex; gap: 2px; padding: 4px; border-radius: 12px; background: var(--humo); }
-.tintas button { display: grid; place-items: center; width: 34px; height: 34px; border: 0; border-radius: 9px; background: none; cursor: pointer; }
+.tintas { position: absolute; left: 10px; bottom: 10px; display: flex; gap: 2px; padding: 4px; border-radius: var(--radio-medio); background: var(--humo); }
+.tintas button { display: grid; place-items: center; width: 34px; height: 34px; border: 0; border-radius: var(--radio-chico); background: none; cursor: pointer; }
 .tintas button:hover { background: var(--encima); }
 .tintas i { width: 16px; height: 16px; border-radius: 50%; }
 .tintas [aria-pressed="true"] i { outline: 2px solid var(--texto); outline-offset: 3px; }
@@ -141,8 +145,9 @@ h1 { font-size: clamp(2.5rem, min(1rem + 3.4vw, 8svh), 4rem); letter-spacing: -.
 .estado strong { font-weight: 600; display: block; }
 .estado small { color: var(--suave); font-size: .875rem; }
 .estado.mudo strong { color: var(--rojo); }
-.controles button { display: grid; justify-items: center; align-content: center; gap: 3px; flex: 0 1 104px; min-width: 0; padding: 6px 4px; border: 1px solid var(--linea); border-radius: 10px; background: var(--alto); font-size: .875rem; line-height: 1.35; cursor: pointer; }
+.controles button { display: grid; justify-items: center; align-content: center; gap: 3px; flex: 0 1 104px; min-width: 0; padding: 6px 4px; border: 1px solid var(--linea); border-radius: var(--radio-chico); background: var(--alto); font-size: .875rem; line-height: 1.35; cursor: pointer; }
 .controles button:hover { background: var(--encima); }
+.controles button:active { background: rgb(255 255 255 / .2); }
 .controles .apagado { background: var(--rojo-fondo); color: var(--rojo); }
 .controles .encendido { background: var(--ambar-fondo); color: var(--ambar); }
 
@@ -161,7 +166,7 @@ h2 + p { margin-top: 16px; color: var(--suave); font-size: 1.125rem; }
 .captura { display: block; width: 100%; height: auto; border-radius: var(--radio); border: 1px solid var(--linea); box-shadow: 0 24px 60px rgb(0 0 0 / .4); }
 .pasos { margin-top: 30px; padding: 0; list-style: none; counter-reset: paso; display: grid; gap: 22px; }
 .pasos li { counter-increment: paso; display: grid; grid-template-columns: 36px 1fr; gap: 16px; }
-.pasos li::before { content: counter(paso); display: grid; place-items: center; width: 36px; height: 36px; border-radius: 10px; background: var(--ambar-fondo); color: var(--ambar); font-weight: 600; }
+.pasos li::before { content: counter(paso); display: grid; place-items: center; width: 36px; height: 36px; border-radius: var(--radio-chico); background: var(--ambar-fondo); color: var(--ambar); font-weight: 600; }
 .funciones { margin-top: 40px; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 440px), 1fr)); column-gap: clamp(32px, 5vw, 76px); }
 .funciones div { display: grid; grid-template-columns: minmax(112px, 2fr) 5fr; gap: 20px; padding: 20px 0; border-top: 1px solid var(--linea); }
 .funciones dt { font-weight: 600; }

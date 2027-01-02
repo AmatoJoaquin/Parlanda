@@ -796,7 +796,7 @@ impl App {
             ui,
             |ui| {
                 Panel::bottom("version").show_separator_line(false).frame(Frame::new()).show(ui, |ui| {
-                    ui.add_space(10.0);
+                    ui.add_space(12.0);
                     ui.horizontal(|ui| {
                         ui.label(weak(format!("Versión {}", dots(firma::current()))));
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -813,7 +813,7 @@ impl App {
                         self.config.save();
                     }
                     let Some(offer) = self.offer else { return };
-                    ui.add_space(6.0);
+                    ui.add_space(8.0);
                     let button = ui.add_enabled_ui(waiting.is_none(), |ui| {
                         tight(ui, Button::new(offer), vec2(ui.available_width(), 40.0))
                     });
@@ -831,7 +831,7 @@ impl App {
                 }
                 ui.add_space(8.0);
                 ui.label(strong("Tus grupos"));
-                ui.add_space(6.0);
+                ui.add_space(8.0);
                 if self.config.groups.is_empty() {
                     ui.label(weak(
                         "Aquí quedan los grupos que crees o a los que entres. \
@@ -875,7 +875,7 @@ impl App {
                     ui.set_max_width(ui.available_width().min(400.0));
                     self.updates.show(ui);
                     if show_note(ui, &mut self.notice) {
-                        ui.add_space(20.0);
+                        ui.add_space(24.0);
                     }
 
                     let label = ui.label(strong("Tu nombre"));
@@ -885,13 +885,13 @@ impl App {
                         field(ui, &mut self.config.name, "Cómo te verán tus amigos", MAX_NAME, waiting.is_none())
                             .labelled_by(label.id);
                     });
-                    ui.add_space(28.0);
+                    ui.add_space(24.0);
 
                     if let Some((group, member)) = chosen.as_ref().zip(member.as_ref()) {
                         if let Some(id) = self.glances.detail(ui, &group.name, member, ready) {
                             open = Some((group.clone(), id));
                         }
-                        ui.add_space(26.0);
+                        ui.add_space(24.0);
                         let forget = Button::new(RichText::new("Quitar de la lista").small().color(WEAK));
                         let hint = "Para volver necesitarás el código, que te mostramos al quitarlo.";
                         if ui.add_enabled(waiting.is_none(), forget).on_hover_text(hint).clicked() {
@@ -926,7 +926,7 @@ impl App {
                             Room::join(member, &name, Net::Public, notify).await
                         });
                     }
-                    ui.add_space(28.0);
+                    ui.add_space(24.0);
 
                     let label = ui.label(title("Crear una sala", 18.0));
                     ui.add_space(4.0);
@@ -939,29 +939,28 @@ impl App {
                         .labelled_by(label.id);
                     ui.add_space(8.0);
                     ui.add_enabled_ui(waiting.is_none(), |ui| {
-                        ui.radio_value(&mut self.kind, Kind::Room, "Sala temporal");
-                        ui.indent_weak("El código deja de servir cuando se cierra.");
-                        ui.radio_value(&mut self.kind, Kind::Group, "Grupo permanente");
-                        ui.indent_weak("El código queda guardado y pueden volver cuando quieran.");
+                        let kinds = [(Kind::Room, "Sala temporal", ""), (Kind::Group, "Grupo permanente", "")];
+                        segmented(ui, &mut self.kind, &kinds);
+                        ui.label(weak(match self.kind {
+                            Kind::Room => "El código deja de servir cuando se cierra.",
+                            Kind::Group => "El código queda guardado y pueden volver cuando quieran.",
+                        }));
                         if self.kind == Kind::Group {
                             ui.add_space(8.0);
                             ui.label(strong("Para qué es"));
-                            for scope in Scope::ALL {
-                                let about = match scope {
-                                    Scope::Gaming => "La pantalla compartida y el chat al frente.",
-                                    Scope::Education => {
-                                        "Todos en tarjetas. Entran con el micrófono apagado."
-                                    }
-                                    Scope::Calls => "Pocos y en tarjetas grandes, aunque no haya cámaras.",
-                                };
-                                let name = format!("{}, hasta {} personas", scope.name(), scope.capacity());
-                                ui.radio_value(&mut self.scope, scope, name);
-                                ui.indent_weak(about);
-                            }
-                            ui.label(weak("No se puede cambiar después."));
+                            let most = Scope::ALL.map(|scope| format!("hasta {} personas", scope.capacity()));
+                            let scopes: Vec<_> =
+                                Scope::ALL.iter().zip(&most).map(|(scope, most)| (*scope, scope.name(), most.as_str())).collect();
+                            segmented(ui, &mut self.scope, &scopes);
+                            let about = match self.scope {
+                                Scope::Gaming => "La pantalla compartida y el chat al frente.",
+                                Scope::Education => "Todos en tarjetas. Entran con el micrófono apagado.",
+                                Scope::Calls => "Pocos y en tarjetas grandes, aunque no haya cámaras.",
+                            };
+                            ui.label(weak(format!("{about} No se puede cambiar después.")));
                         }
                     });
-                    ui.add_space(10.0);
+                    ui.add_space(12.0);
                     let named = self.kind == Kind::Room || !self.room_name.trim().is_empty();
                     if primary(ui, "Crear", ready && named, 100.0).clicked() {
                         let kind = self.kind;
@@ -1100,7 +1099,7 @@ impl Session {
                     config.hide_chat = true;
                     config.save();
                 }
-                ui.add_space(6.0);
+                ui.add_space(8.0);
                 self.chat(ui);
             });
             shine(ui, above, panel.response.rect, outer);
@@ -1329,24 +1328,23 @@ impl Session {
                 changed = true;
             }
 
-            ui.add_space(20.0);
+            ui.add_space(24.0);
             ui.label(title("Cuándo se oye tu micrófono", 18.0));
             ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                let by_key = config.keys.talk.is_some();
-                if ui.radio(!by_key, "Al hablar").clicked() && by_key {
+            let mut by_key = config.keys.talk.is_some();
+            if segmented(ui, &mut by_key, &[(false, "Al hablar", ""), (true, "Mientras aprieto una tecla", "")]) {
+                if by_key {
+                    record = Some(Shortcut::Talk);
+                } else {
                     config.keys.talk = None;
                     changed = true;
                 }
-                if ui.radio(by_key, "Mientras aprieto una tecla").clicked() && !by_key {
-                    record = Some(Shortcut::Talk);
-                }
-            });
+            }
             if config.keys.talk.is_none() {
                 changed |= threshold(ui, &mut config.threshold, self.room.mic.level.load(Relaxed));
             }
 
-            ui.add_space(20.0);
+            ui.add_space(24.0);
             ui.label(title("Teclas", 18.0));
             ui.label(weak("Sirven también dentro del juego. Elige alguna que no uses para jugar ni para escribir."));
             ui.add_space(4.0);
@@ -1357,7 +1355,7 @@ impl Session {
                 }
                 row(ui, 36.0, |ui| {
                     row_label(ui, 170.0, shortcut.name());
-                    let text = combo.as_ref().map_or("Elegir tecla".into(), Combo::name);
+                    let text = combo.as_ref().map_or("Elegir tecla…".into(), Combo::name);
                     let button = ui.add(Button::new(text).truncate().min_size(vec2(150.0, 32.0)));
                     let name = format!("Tecla para {}", shortcut.name().to_lowercase());
                     button.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, &name));
@@ -1520,13 +1518,9 @@ impl Session {
                     return;
                 }
                 ui.label(strong("Resolución, siempre a 60 FPS"));
-                ui.horizontal(|ui| {
-                    for (height, name) in
-                        [(None, "Original"), (Some(1440), "1440p"), (Some(1080), "1080p"), (Some(720), "720p")]
-                    {
-                        ui.radio_value(&mut choice.height, height, name);
-                    }
-                });
+                let heights =
+                    [(None, "Original", ""), (Some(1440), "1440p", ""), (Some(1080), "1080p", ""), (Some(720), "720p", "")];
+                segmented(ui, &mut choice.height, &heights);
                 let height = choice.height.unwrap_or(2160);
                 let rate = bitrate_for(output_size((height * 16 / 9, height), None)) / 1_000_000;
                 let upto = if choice.height.is_none() { "hasta " } else { "" };
@@ -1534,9 +1528,9 @@ impl Session {
                     "Usa {upto}unos {rate} Mbps de tu subida por cada persona que mire. \
                      Si la conexión no alcanza, baja la calidad y no los FPS."
                 )));
-                ui.add_space(6.0);
+                ui.add_space(8.0);
                 sound_picker(ui, &mut choice.sound, choice.source.and_then(process_of), &choice.apps);
-                ui.add_space(10.0);
+                ui.add_space(12.0);
                 ui.horizontal(|ui| {
                     start = primary(ui, "Compartir", choice.source.is_some(), 120.0).clicked();
                     cancel = ui.add(Button::new("Cancelar").min_size(vec2(0.0, 40.0))).clicked();
@@ -1547,7 +1541,7 @@ impl Session {
                 for (i, target) in choice.targets.iter().enumerate() {
                     let window = matches!(target.source, Source::Window(_));
                     if window && (i == 0 || !matches!(choice.targets[i - 1].source, Source::Window(_))) {
-                        ui.add_space(10.0);
+                        ui.add_space(12.0);
                         ui.label(strong("Una ventana"));
                     }
                     let chosen = choice.source == Some(target.source);
@@ -1685,7 +1679,7 @@ impl Session {
             ui.label(code.font(FontId::monospace(26.0)));
             self.copy_button(ui);
         });
-        ui.add_space(28.0);
+        ui.add_space(24.0);
     }
 
     /// Los demás, siempre en el mismo lugar. Al tocar a alguien se ve lo que se puede hacer con él.
@@ -2199,24 +2193,40 @@ impl Session {
                 }
                 ScrollArea::vertical().id_salt(with).auto_shrink(false).stick_to_bottom(true).show(ui, |ui| {
                     ui.spacing_mut().item_spacing.y = 2.0;
+                    let width = ui.available_width();
+                    // Lo que se está seleccionando puede empezar más arriba de lo que se ve.
+                    let selecting = ui.ctx().plugin::<egui::text_selection::LabelSelectionState>().lock().has_selection();
                     let mut previous = None;
-                    for line in lines.iter().filter(|line| line.with == with) {
-                        let Some(author) = &line.author else {
-                            ui.add_space(8.0);
-                            ui.label(weak(format!("{}  {}", line.text, line.time)));
-                            previous = None;
-                            continue;
-                        };
+                    for line in lines.iter_mut().filter(|line| line.with == with) {
                         // Mensajes seguidos de la misma persona comparten encabezado.
-                        if previous != Some((author, &line.time)) {
-                            ui.add_space(10.0);
-                            ui.horizontal(|ui| {
-                                ui.label(strong(author.as_str()).color(if line.mine { ACCENT } else { TEXT }));
-                                ui.label(weak(line.time.as_str()));
-                            });
+                        let key = line.author.as_ref().map(|author| (author, &line.time));
+                        let heads = key != previous;
+                        previous = key;
+                        // De lo que no se ve alcanza con dejar su lugar: con 500 mensajes, dibujarlos
+                        // todos costaba el triple que el resto de la ventana.
+                        if let Some((_, height)) = line.drawn.filter(|(before, _)| *before == width && !selecting) {
+                            let place = egui::Rect::from_min_size(ui.cursor().min, vec2(width, height));
+                            if !ui.is_rect_visible(place) {
+                                ui.allocate_space(place.size());
+                                continue;
+                            }
                         }
-                        message(ui, &line.text);
-                        previous = Some((author, &line.time));
+                        let shown = ui.scope(|ui| {
+                            let Some(author) = &line.author else {
+                                ui.add_space(8.0);
+                                ui.label(weak(format!("{}  {}", line.text, line.time)));
+                                return;
+                            };
+                            if heads {
+                                ui.add_space(12.0);
+                                ui.horizontal(|ui| {
+                                    ui.label(strong(author.as_str()).color(if line.mine { ACCENT } else { TEXT }));
+                                    ui.label(weak(line.time.as_str()));
+                                });
+                            }
+                            message(ui, &line.text);
+                        });
+                        line.drawn = Some((width, shown.response.rect.height()));
                     }
                 });
             });
@@ -2470,7 +2480,7 @@ fn combo(ui: &mut Ui, label: &str, current: &str, options: impl FnOnce(&mut Ui))
     let caption = ui.label(strong(label));
     let combo = ComboBox::from_id_salt(label).selected_text(current).width(ui.available_width()).truncate();
     let response = combo.show_ui(ui, options).response.labelled_by(caption.id);
-    ui.add_space(6.0);
+    ui.add_space(8.0);
     response.clicked()
 }
 
@@ -2683,7 +2693,12 @@ impl Person<'_> {
         let kind = if self.open.is_some() { WidgetType::Button } else { WidgetType::Label };
         let admin = if self.admin { ", admin" } else { "" };
         response.widget_info(|| WidgetInfo::labeled(kind, true, format!("{}{admin}, {}", self.name, self.status)));
-        done.toggle = response.clicked();
+        // El clic derecho abre lo que se puede hacer, como en cualquier lista de Windows.
+        done.toggle = response.clicked() || response.secondary_clicked();
+        // En una clase de 50 casi todos quedan fuera de la lista: no se dibujan.
+        if !ui.is_rect_visible(rect) && self.screen != Some(true) {
+            return done;
+        }
 
         let painter = ui.painter_at(rect);
         let fill = match () {
@@ -2733,7 +2748,7 @@ impl Person<'_> {
             }
         }
         if let Some(glyph) = self.off {
-            painter.text(egui::pos2(right, center.y), Align2::RIGHT_CENTER, glyph, FontId::proportional(15.0), DANGER);
+            painter.text(egui::pos2(right, center.y), Align2::RIGHT_CENTER, glyph, FontId::proportional(15.0), if self.color == DANGER { DANGER } else { WEAK });
             right -= 22.0;
         }
         if self.hand {
@@ -2835,20 +2850,6 @@ fn weak(text: impl Into<String>) -> RichText {
     RichText::new(text).small().color(WEAK)
 }
 
-trait IndentWeak {
-    fn indent_weak(&mut self, text: &str);
-}
-
-impl IndentWeak for Ui {
-    fn indent_weak(&mut self, text: &str) {
-        self.horizontal(|ui| {
-            ui.add_space(ui.spacing().icon_width + ui.spacing().icon_spacing);
-            ui.label(weak(text));
-        });
-        self.add_space(4.0);
-    }
-}
-
 fn field(ui: &mut Ui, text: &mut String, hint: &str, limit: usize, enabled: bool) -> Response {
     let edit = TextEdit::singleline(text)
         .hint_text(RichText::new(hint).color(WEAK))
@@ -2905,19 +2906,77 @@ fn show_note(ui: &mut Ui, note: &mut Option<Note>) -> bool {
 fn primary(ui: &mut Ui, text: &str, enabled: bool, width: f32) -> Response {
     ui.scope(|ui| {
         let widgets = &mut ui.visuals_mut().widgets;
-        for (state, fill) in [
-            (&mut widgets.inactive, ACCENT),
-            (&mut widgets.hovered, ACCENT_HOVER),
-            (&mut widgets.active, ACCENT_HOVER),
-        ] {
-            state.weak_bg_fill = fill;
-            state.fg_stroke.color = ON_ACCENT;
+        // Sin poder usarse no lleva el ámbar: no compite con lo que sí se puede tocar.
+        if enabled {
+            for (state, fill) in [
+                (&mut widgets.inactive, ACCENT),
+                (&mut widgets.hovered, ACCENT_HOVER),
+                (&mut widgets.active, ACCENT_HOVER),
+            ] {
+                state.weak_bg_fill = fill;
+                state.fg_stroke.color = ON_ACCENT;
+            }
         }
         widgets.active.bg_stroke = Stroke::new(2.0, TEXT);
         let label = RichText::new(text).font(semibold(15.0));
         ui.add_enabled_ui(enabled, |ui| ui.add_sized(vec2(width, 40.0), Button::new(label))).inner
     })
     .inner
+}
+
+/// Elegir una entre pocas opciones, cada una con su nombre y algo más corto debajo. Devuelve si cambió.
+fn segmented<T: PartialEq + Copy>(ui: &mut Ui, chosen: &mut T, options: &[(T, &str, &str)]) -> bool {
+    const PAD: f32 = 4.0;
+    let count = options.len() as f32;
+    let widest = (ui.available_width() - PAD * 2.0) / count;
+    let line = |ui: &Ui, text: &str, font: FontId, width: f32| {
+        let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), font, Color32::PLACEHOLDER);
+        job.wrap = egui::text::TextWrapping::truncate_at_width(width);
+        ui.painter().layout_job(job)
+    };
+    let lines: Vec<_> = options
+        .iter()
+        .map(|(_, name, more)| {
+            let name = line(ui, name, FontId::proportional(15.0), widest - 8.0);
+            let more = (!more.is_empty()).then(|| line(ui, more, FontId::proportional(13.0), widest - 8.0));
+            (name, more)
+        })
+        .collect();
+    let needed = lines.iter().flat_map(|(name, more)| [Some(name), more.as_ref()]).flatten().map(|text| text.size().x);
+    let width = (needed.fold(0.0, f32::max) + 32.0).min(widest);
+    let height = if lines.iter().any(|(_, more)| more.is_some()) { 52.0 } else { 36.0 };
+    let (whole, place) = ui.allocate_exact_size(vec2(width * count + PAD * 2.0, height), Sense::hover());
+    ui.painter().rect(whole, CornerRadius::same(8), FIELD, Stroke::new(1.0, LINE), egui::StrokeKind::Inside);
+    let mut changed = false;
+    for (i, ((value, name, more), (top, below))) in options.iter().zip(lines).enumerate() {
+        let corner = whole.min + vec2(PAD + i as f32 * width, PAD);
+        let part = egui::Rect::from_min_size(corner, vec2(width, height - PAD * 2.0));
+        let response = ui.interact(part, place.id.with(i), Sense::click());
+        if response.clicked() && *chosen != *value {
+            *chosen = *value;
+            changed = true;
+        }
+        let on = *chosen == *value;
+        let spoken = if more.is_empty() { (*name).to_owned() } else { format!("{name}, {more}") };
+        response.widget_info(|| WidgetInfo::selected(WidgetType::RadioButton, ui.is_enabled(), on, &spoken));
+        let fill = match () {
+            _ if on => ACCENT_BACK,
+            _ if response.is_pointer_button_down_on() => PRESS,
+            _ if response.hovered() => HOVER,
+            _ => Color32::TRANSPARENT,
+        };
+        let edge = if response.has_focus() { Stroke::new(1.5, ACCENT) } else { Stroke::NONE };
+        // El radio de adentro es el de afuera menos la separación: las dos curvas van parejas.
+        ui.painter().rect(part, CornerRadius::same(4), fill, edge, egui::StrokeKind::Inside);
+        let tall = top.size().y + below.as_ref().map_or(0.0, |text| text.size().y);
+        let at = egui::pos2(part.center().x, part.center().y - tall / 2.0);
+        let under = at.y + top.size().y;
+        ui.painter().galley(at - vec2(top.size().x / 2.0, 0.0), top, if on { ACCENT } else { TEXT });
+        if let Some(below) = below {
+            ui.painter().galley(egui::pos2(at.x - below.size().x / 2.0, under), below, WEAK);
+        }
+    }
+    changed
 }
 
 fn icon_button(ui: &mut Ui, glyph: &str, name: &str, hint: &str, size: f32) -> Response {
@@ -2941,7 +3000,7 @@ fn threshold(ui: &mut Ui, chosen: &mut Option<i32>, level: i32) -> bool {
     const LOUDEST: i32 = -10;
     ui.ctx().request_repaint_after(Duration::from_millis(33));
     let mut value = chosen.unwrap_or(SILENCE);
-    ui.add_space(6.0);
+    ui.add_space(8.0);
     let width = ui.available_width();
     let (bar, _) = ui.allocate_exact_size(vec2(width, 10.0), Sense::hover());
     ui.spacing_mut().slider_width = width;
@@ -3016,6 +3075,7 @@ pub fn style(ctx: &egui::Context) {
         style.spacing.item_spacing = vec2(8.0, 6.0);
         style.spacing.button_padding = vec2(14.0, 8.0);
         style.spacing.icon_width = 18.0;
+        style.spacing.icon_spacing = 8.0;
         style.spacing.icon_width_inner = 10.0;
 
         let visuals = &mut style.visuals;
@@ -3153,7 +3213,7 @@ mod tests {
             egui::Rect::from_min_max(egui::pos2(b.x0 as f32, b.y0 as f32), egui::pos2(b.x1 as f32, b.y1 as f32))
         };
         let nodes = update.map(|update| update.nodes).unwrap_or_default();
-        nodes.iter().filter_map(|(_, n)| Some((n.label()?.to_owned(), place(n.bounds()?)))).collect()
+        nodes.iter().filter_map(|(_, n)| Some((n.label().or(n.value())?.to_owned(), place(n.bounds()?)))).collect()
     }
 
     /// Estos tres dibujos son simétricos: lo pintado tiene que quedar en el medio del botón.
@@ -3484,6 +3544,7 @@ mod tests {
         while beto.ended() != Some(End::Expelled) {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
+        bench.size.y = 1100.0; // Está al final del panel.
         bench.click("Administrar el grupo");
         bench.click("Dejar volver: Beto");
         assert!(ana.member().unwrap().expelled().is_empty());
@@ -3491,7 +3552,7 @@ mod tests {
         bench.click("Borrar");
         assert!(ana.member().unwrap().subgroups().is_empty());
         // Cambiar el código también pregunta antes.
-        bench.click("Cambiar el código");
+        bench.click("Cambiar el código…");
         assert!(ana.moved().is_none());
         bench.click("Sí, cambiarlo");
         assert!(ana.moved().is_some_and(|new| new.code != ana.code && new.i_am_admin()));
@@ -3940,6 +4001,25 @@ mod tests {
         }
         let took: Duration = (0..100).map(|_| show(&mut canvas, vec2(1920.0, 1040.0), None)).sum();
         eprintln!("dibujar 1920x1040 con 50 personas: {:.2} ms de CPU", took.as_secs_f32() * 10.0);
+        for i in 0..500 {
+            rooms[1].say(&format!("Mensaje {i}: {}", "un texto que ocupa más de un renglón ".repeat(3)));
+        }
+        let took: Duration = (0..100).map(|_| show(&mut canvas, vec2(1920.0, 1040.0), None)).sum();
+        eprintln!("dibujar lo mismo con el chat lleno: {:.2} ms de CPU", took.as_secs_f32() * 10.0);
+        let mut pane = |name: &str, settings, choosing| {
+            (bench.session.settings, bench.session.choosing) = (settings, choosing);
+            for save in [None, None, Some(name)] {
+                let Bench { session, pictures, config, devices, updates, faces, .. } = &mut bench;
+                canvas.draw(vec2(1280.0, 800.0), save, |ui| drop(session.show(ui, pictures, config, devices, updates, faces)));
+            }
+        };
+        pane("ajustes", Some(Vec::new()), None);
+        // Nombres inventados: los de verdad mostrarían lo que tiene abierto quien corre la prueba.
+        let targets: Vec<_> = [(Source::Monitor(1), "Pantalla 1"), (Source::Window(2), "Un juego"), (Source::Window(3), "Presentación")]
+            .map(|(source, name)| Target { source, name: name.into() })
+            .into();
+        let choice = Choice { source: Some(targets[0].source), targets, height: Some(1080), apps: Vec::new(), sound: Sound::Off };
+        pane("compartir", None, Some(choice));
         tokio::task::spawn_blocking(move || drop(bench)).await.unwrap();
         for room in rooms {
             room.leave().await;
@@ -4049,6 +4129,43 @@ mod tests {
         for i in 0..6 {
             let _ = std::fs::remove_file(crate::camera::tests::FILES.lock().unwrap().remove(&(20 + i)).unwrap());
         }
+    }
+
+    /// Con el chat lleno se dibuja solo lo que se ve, y al subir aparece lo anterior. Abre el micrófono.
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore]
+    async fn real_a_full_chat_draws_only_what_shows() {
+        let (ana, _net) = room("Ana").await;
+        for i in 0..400 {
+            ana.say(&format!("Mensaje {i} {}", "largo ".repeat(i % 40)));
+        }
+        let mut bench = Bench::new(ana.clone(), Config::default());
+        let shown = |bench: &mut Bench, events: Vec<egui::Event>| {
+            bench.frame(events);
+            let seen = (0..3).map(|_| bench.frame(vec![]).1).last().unwrap();
+            let number = |(label, _): &(String, egui::Rect)| label.strip_prefix("Mensaje ")?.split(' ').next()?.parse().ok();
+            // Cada texto figura dos veces, y sin orden.
+            seen.iter().filter_map(number).collect::<std::collections::BTreeSet<usize>>().into_iter().collect::<Vec<_>>()
+        };
+        let seen = shown(&mut bench, vec![]);
+        assert!(seen.contains(&399) && seen.len() < 60, "{seen:?}");
+        let pos = bench.find("Mensaje").center() - vec2(0.0, 100.0);
+        let up = |y| {
+            let (unit, phase) = (egui::MouseWheelUnit::Point, egui::TouchPhase::Move);
+            vec![egui::Event::PointerMoved(pos), egui::Event::MouseWheel { unit, delta: vec2(0.0, y), modifiers: Default::default(), phase }]
+        };
+        // De a poco: los mensajes siguen uno tras otro, sin huecos ni saltos.
+        let mut before = seen[0];
+        for _ in 0..5 {
+            let seen = shown(&mut bench, up(150.0));
+            assert!(seen.windows(2).all(|pair| pair[1] == pair[0] + 1), "{seen:?}");
+            assert!(seen[0] <= before && seen.contains(&before), "saltó de {before} a {seen:?}");
+            before = seen[0];
+        }
+        let seen = shown(&mut bench, up(1e6));
+        assert!(seen.contains(&0) && seen.len() < 60, "{seen:?}");
+        tokio::task::spawn_blocking(move || drop(bench)).await.unwrap();
+        ana.leave().await;
     }
 
     /// Lo que pasa en la sala no corta a quien está escribiendo. Abre el micrófono unos segundos.

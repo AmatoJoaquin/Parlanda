@@ -116,7 +116,7 @@ impl Glances {
                 ui.label(weak(format!("{}, hasta {whole} personas", member.scope().name())));
             });
         });
-        ui.add_space(18.0);
+        ui.add_space(16.0);
         let there = self.seen(&member.code, MAIN);
         let count = there.as_ref().map_or(0, Seen::count);
         ui.label(strong(if count > 0 { format!("Conectados: {count}") } else { "Conectados".into() }));
@@ -143,7 +143,7 @@ impl Glances {
         }
         let subgroups = member.subgroups();
         if !subgroups.is_empty() {
-            ui.add_space(22.0);
+            ui.add_space(24.0);
             ui.label(strong("Subgrupos"));
             ui.add_space(4.0);
         }
@@ -236,7 +236,7 @@ impl Session {
         let subgroups = me.subgroups();
         let mut go = None;
         if !subgroups.is_empty() {
-            ui.add_space(14.0);
+            ui.add_space(16.0);
             Frame::new().inner_margin(Margin::symmetric(8, 0)).show(ui, |ui| ui.label(strong("Salas del grupo")));
             ui.add_space(4.0);
             let around = self.room.around();
@@ -304,7 +304,7 @@ impl Session {
                      sacar o silenciar gente.",
                 );
                 ui.label(weak("Queda como admin quien lo pida primero, y solo en el equipo donde lo pida."));
-                ui.add_space(10.0);
+                ui.add_space(12.0);
                 if primary(ui, "Ser el admin", true, 140.0).clicked() {
                     let name = room.title();
                     room.decide(|me| me.claim(&name));
@@ -316,7 +316,7 @@ impl Session {
                 ui.label(title("Administrar el grupo", 18.0));
                 let (scope, whole) = (me.scope().name(), me.capacity(MAIN));
                 ui.label(weak(format!("{scope}, hasta {whole} personas. Se elige al crearlo y no cambia.")));
-                ui.add_space(6.0);
+                ui.add_space(8.0);
                 let label = ui.label(strong("Nombre del grupo"));
                 row(ui, 40.0, |ui| {
                     let changed = manage.name.trim() != room.title() && !manage.name.trim().is_empty();
@@ -329,7 +329,7 @@ impl Session {
                         }
                     });
                 });
-                ui.add_space(22.0);
+                ui.add_space(24.0);
             }
 
             ui.label(title("Subgrupos", 18.0));
@@ -337,7 +337,7 @@ impl Session {
             ui.label(weak(format!(
                 "Salas aparte dentro del grupo, de hasta {most} personas cada una. Todos los ven y pueden pasarse."
             )));
-            ui.add_space(6.0);
+            ui.add_space(8.0);
             if admin {
                 for (id, name) in me.subgroups() {
                     if manage.removing == Some(id) {
@@ -394,18 +394,15 @@ impl Session {
             if !admin {
                 return;
             }
-            ui.add_space(6.0);
+            ui.add_space(8.0);
             let mut open = me.is_open();
             ui.label(strong("Quién puede crearlos"));
-            ui.horizontal(|ui| {
-                ui.radio_value(&mut open, false, "Solo los admins");
-                ui.radio_value(&mut open, true, "Cualquiera del grupo");
-            });
+            segmented(ui, &mut open, &[(false, "Solo los admins", ""), (true, "Cualquiera del grupo", "")]);
             if open != me.is_open() {
                 room.decide(|me| me.set_open(open));
             }
 
-            ui.add_space(22.0);
+            ui.add_space(24.0);
             ui.label(title("Admins", 18.0));
             let founder = me.is_founder(&me.me());
             ui.label(weak(if founder {
@@ -420,13 +417,13 @@ impl Session {
             }
 
             if founder {
-                ui.add_space(22.0);
+                ui.add_space(24.0);
                 ui.label(title("Código del grupo", 18.0));
                 ui.label(weak(
                     "Quien tiene el código puede volver a entrar aunque lo hayas sacado. Al cambiarlo, el anterior deja \
                      de servir para llegar a ustedes.",
                 ));
-                ui.add_space(6.0);
+                ui.add_space(8.0);
                 if manage.renewing {
                     let (follow, stay): (Vec<_>, Vec<_>) = room.members().into_iter().partition(|m| m.follows);
                     let names = |list: Vec<Member>| list.into_iter().map(|m| m.name).collect::<Vec<_>>().join(", ");
@@ -437,7 +434,7 @@ impl Session {
                         ui.label(format!("No pueden pasar solos: {}.", names(stay)));
                     }
                     ui.label("A quien no esté ahora en esta sala tendrás que darle el código nuevo.");
-                    ui.add_space(6.0);
+                    ui.add_space(8.0);
                     ui.horizontal(|ui| {
                         let sure = Button::new(RichText::new("Sí, cambiarlo").color(DANGER)).fill(DANGER_BACK);
                         if ui.add(sure).clicked() {
@@ -448,14 +445,14 @@ impl Session {
                             manage.renewing = false;
                         }
                     });
-                } else if ui.button("Cambiar el código").clicked() {
+                } else if ui.button("Cambiar el código…").clicked() {
                     manage.renewing = true;
                 }
             }
 
             let expelled = me.expelled();
             if !expelled.is_empty() {
-                ui.add_space(22.0);
+                ui.add_space(24.0);
                 ui.label(title("Personas que sacaron", 18.0));
                 for one in expelled {
                     named(ui, &one.name, Some("Dejar volver"), || {

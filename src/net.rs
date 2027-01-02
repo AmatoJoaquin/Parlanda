@@ -326,6 +326,8 @@ pub struct ChatLine {
     pub unread: bool,
     pub text: String,
     pub time: String,
+    /// Lo que ocupó dibujado: ancho y alto. Lo usa la ventana para saltear lo que no se ve.
+    pub drawn: Option<(f32, f32)>,
 }
 
 pub struct Member {
@@ -1694,7 +1696,7 @@ impl Room {
             chat.remove(0);
         }
         let unread = author.is_some() && !mine;
-        chat.push(ChatLine { author, mine, with, unread, text, time: local_time() });
+        chat.push(ChatLine { author, mine, with, unread, text, time: local_time(), drawn: None });
         drop(chat);
         self.changed();
     }
